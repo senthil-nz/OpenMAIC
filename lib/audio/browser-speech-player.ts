@@ -25,6 +25,8 @@
 
 import { estimateSpeechDurationMs } from '@/lib/choreography/timing';
 import { resolveBrowserVoice, splitSpeechSentences } from '@/lib/audio/browser-speech-text';
+// Fork-only (FORK_CHANGES.md): notice when the device has no voice for the text's language.
+import { noticeMissingVoice } from '@/lib/audio/missing-voice-notice';
 import {
   BrowserVoiceCatalog,
   browserSpeechSynthesis,
@@ -286,6 +288,7 @@ export class BrowserSpeechPlayer {
         settings.locale,
       );
       if (voice) utterance.voice = voice;
+      else noticeMissingVoice(this.catalog().getSnapshot(), lang);
       utterance.lang = lang;
       utterance.rate = rate;
       utterance.volume = settings.muted ? 0 : clampVolume(settings.volume ?? 1);

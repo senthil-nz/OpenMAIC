@@ -338,7 +338,8 @@
   },
   "voice": {
     "startListening": "음성 입력",
-    "stopListening": "녹음 중단"
+    "stopListening": "녹음 중단",
+    "missingForLanguage": "No {{language}} voice is installed on this device, so narration may sound wrong. Add a {{language}} voice in your system's speech settings, or open this course in Chrome or Edge."
   },
   "stage": {
     "currentScene": "현재 장면",
