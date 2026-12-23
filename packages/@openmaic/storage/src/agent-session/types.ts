@@ -83,6 +83,11 @@ export interface AgentSessionMeta {
   stageId: string;
   skillId?: string;
   origin?: string;
+  /**
+   * The interface language the session was created in, as the host recorded
+   * it. Opaque to the package: stored and read back, never interpreted.
+   */
+  locale?: string;
   existingCourse: boolean;
   status: AgentSessionStatus;
   /** The consecutive-failure generation, incremented by every successful claim. */
@@ -93,6 +98,13 @@ export interface AgentSessionMeta {
   updatedAt: number;
   lease?: AgentSessionLease;
   error?: string;
+  /**
+   * Present (and true) when the session is waiting for the user's answer: its
+   * newest `user_question` event has no later non-blank user message, and no
+   * run is queued or running. Derived by the store from the event log, never
+   * written by a caller; absent means "not waiting".
+   */
+  awaitingAnswer?: true;
 }
 
 export interface CreateAgentSessionInput {
@@ -104,6 +116,8 @@ export interface CreateAgentSessionInput {
   stageId?: string;
   skillId?: string;
   origin?: string;
+  /** The interface language of the creating request; opaque to the package. */
+  locale?: string;
   existingCourse?: boolean;
   /** New callers opt into the one-shot automatic-title lifecycle explicitly. */
   titleState?: 'pending';
@@ -112,6 +126,35 @@ export interface CreateAgentSessionInput {
 }
 
 export type AgentSessionClaimReason = 'queued' | 'orphaned';
+
+/**
+ * A runner's word on its own capacity, written to the shared store on a
+ * periodic heartbeat: the claim loop's concurrency cap, how many slots are
+ * busy right now, whether the runner has stopped claiming (draining), and
+ * when the word was spoken. A replica whose heartbeat the staleness cutoff
+ * has expired speaks for no capacity — its sessions are claimable again
+ * exactly as an expired lease is.
+ */
+export interface RunnerWorkerHeartbeat {
+  readonly workerId: string;
+  readonly maxConcurrent: number;
+  readonly activeCount: number;
+  readonly draining: boolean;
+  /** Epoch milliseconds; the staleness cutoff compares against this. */
+  readonly at: number;
+}
+
+/**
+ * Claimable runner slots across every live, non-draining replica of a
+ * deployment: capacity is cluster-wide because the claim loop is
+ * (`claimNextSession` scans the shared store, not a process).
+ */
+export interface AgentClusterCapacity {
+  readonly totalSlots: number;
+  readonly busySlots: number;
+  readonly freeSlots: number;
+  readonly liveWorkers: number;
+}
 
 export interface ClaimedAgentSession extends AgentSessionMeta {
   claimReason: AgentSessionClaimReason;
@@ -124,6 +167,8 @@ export interface ClaimAgentSessionOptions {
   maxAttempts: number;
   /** Restricts a claim to one session instead of scanning the oldest candidates. */
   sessionId?: string;
+  /** Sessions still executing in this worker process must not be re-leased after cancellation. */
+  excludeSessionIds?: readonly string[];
 }
 
 export interface FinishAgentSessionPatch {
@@ -150,11 +195,33 @@ export interface PostAgentUserMessageOptions {
   expectedOwnerId?: string;
 }
 
+/** How a user message answering an `ask_user` question was produced. */
+export type AgentSessionQuestionAnswerSource = 'option' | 'free_text' | 'auto_confirm';
+
+/**
+ * Provenance of a user message that answers an `ask_user` question, as the
+ * client reported it. The message text stays the answer itself; this records
+ * only how it was given: `option` (the user picked canned options),
+ * `free_text` (the user wrote some or all of it), or `auto_confirm` (the
+ * interface sent the recommended option for a user who did not respond).
+ */
+export interface AgentSessionQuestionAnswer {
+  /** The event seq of the `user_question` event being answered. */
+  questionSeq: number;
+  source: AgentSessionQuestionAnswerSource;
+  /** The `ask_user` option ids the answer contains, in the question's order. */
+  optionIds?: string[];
+}
+
 export interface PostAgentUserMessageInput {
   text: string;
   materials?: unknown[];
   elementRefs?: unknown[];
   courseRefs?: unknown[];
+  /** The interface language the message was sent from; opaque to the package. */
+  locale?: string;
+  /** Set when the message answers an `ask_user` question; validated by the host. */
+  questionAnswer?: AgentSessionQuestionAnswer;
 }
 
 /** A control-plane write was attempted through a retired or different owner. */
@@ -314,7 +381,25 @@ export interface AgentSessionStore {
     patch: FinishAgentSessionPatch,
   ): Promise<boolean>;
   releaseLease(sessionId: string, workerId: string): Promise<void>;
-  requestCancel(sessionId: string): Promise<void>;
+  /**
+   * Write a runner's capacity word (see {@link RunnerWorkerHeartbeat}), or
+   * refresh the one already stored for that worker. A worker that stops
+   * speaking for `staleBefore` milliseconds stops counting toward
+   * {@link clusterCapacity} — the same expiry that makes its leased sessions
+   * claimable again.
+   */
+  heartbeatWorker(heartbeat: RunnerWorkerHeartbeat): Promise<void>;
+  /** Retract a runner's capacity word immediately: a clean shutdown owes no TTL wait. */
+  removeRunnerWorker(workerId: string): Promise<void>;
+  /**
+   * Sum the claimable slots of every live, non-draining runner as of the
+   * given staleness cutoff: capacity is cluster-wide because the claim loop
+   * is — the runner that takes the next queued session may be another
+   * replica, so a single instance's cap answers the wrong question.
+   */
+  clusterCapacity(staleBefore: number): Promise<AgentClusterCapacity>;
+  /** settle also revokes the worker lease and records cancellation without waiting for acknowledgement. */
+  requestCancel(sessionId: string, options?: { settle?: boolean }): Promise<void>;
   getCancelRequestedAt(sessionId: string): Promise<number | null>;
   isCancelRequested(sessionId: string): Promise<boolean>;
   clearCancel(
@@ -352,6 +437,20 @@ export interface AgentSessionTitleStore {
   ): Promise<AgentSessionMeta | null>;
 }
 
+/** Optional recovery capability; detachment and its recovery event commit together. */
+export interface AgentSessionSkillStore {
+  detachSessionSkill(
+    sessionId: string,
+    input: {
+      ownerId: string;
+      workerId: string;
+      attempt: number;
+      skillId: string;
+      notice: Omit<NewAgentSessionEvent, 'attempt'>;
+    },
+  ): Promise<boolean>;
+}
+
 /** One-shot automatic-title state transitions, separate from lifecycle authority. */
 export interface AgentSessionAutomaticTitleStore {
   claimAutomaticSessionTitle(sessionId: string, ownerId: string): Promise<string | null>;
@@ -382,6 +481,10 @@ export interface AgentSessionUserMessage {
   materials: unknown[];
   /** Classrooms the message named with `@`; the runner composes them into the run. */
   courseRefs?: unknown[];
+  /** The interface language the message was sent from, as posted. */
+  locale?: string;
+  /** How the message answered an `ask_user` question, when it was posted as one. */
+  questionAnswer?: AgentSessionQuestionAnswer;
 }
 
 /** The durable stream has separate lease-bound and control-plane writers. */
@@ -406,7 +509,12 @@ export interface AgentSessionEventLog {
   ): Promise<number | null>;
   appendUserMessage(
     sessionId: string,
-    input: { text: string; delivery: 'steer' | 'queued'; clientRequestId?: string },
+    input: {
+      text: string;
+      delivery: 'steer' | 'queued';
+      clientRequestId?: string;
+      questionAnswer?: AgentSessionQuestionAnswer;
+    },
   ): Promise<number>;
   listUserMessages(sessionId: string): Promise<AgentSessionUserMessage[]>;
   readEventsAfter(
@@ -453,6 +561,12 @@ export type NewOwnerSessionEvent =
       type: 'session_created' | 'session_status';
       status: AgentSessionStatus;
       attempt: number;
+      /**
+       * Whether the session awaits an answer in the recorded status (see
+       * {@link AgentSessionMeta.awaitingAnswer}). The projection derives it
+       * itself when the event is appended; a caller-supplied value is ignored.
+       */
+      awaitingAnswer?: true;
     })
   | (OwnerSessionEventBase & { type: 'session_deleted' | 'session_cancel_requested' })
   | (OwnerSessionEventBase & { type: 'session_title'; title: string | null });

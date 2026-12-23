@@ -56,11 +56,11 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  return withRequestOwner(req, async (principal, headers) => {
+  return withRequestOwner(req, async (owner, headers) => {
     // Fork-only (FORK_CHANGES.md): model settings are admin-only when accounts are on.
-    const refused = refuseWithout(principal, PERMISSIONS.admin, headers);
+    const refused = refuseWithout(owner, PERMISSIONS.admin, headers);
     if (refused) return refused;
-    const { ownerId } = principal;
+    const { ownerId } = owner;
     const queryable = (await getServerPersistenceProvider(process.env.DATABASE_URL ?? '')).pool;
     try {
       for (let attempt = 1; ; attempt++) {
@@ -84,7 +84,7 @@ export async function POST(req: NextRequest) {
           {
             imported: result.imported,
             skipped: result.skipped,
-            view: modelSettingsView(stored),
+            view: modelSettingsView(stored, owner),
           },
           { headers },
         );

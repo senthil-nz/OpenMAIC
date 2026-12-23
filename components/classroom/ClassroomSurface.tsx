@@ -45,10 +45,14 @@ import {
   resolveClassroomSurfaceView,
 } from '@/lib/classroom/progressive-load-policy';
 import { useClassroomSession } from '@/lib/classroom/use-classroom-session';
+import { useEditModeFreshness } from '@/lib/classroom/use-edit-mode-freshness';
 import { applySceneDeepLink } from '@/lib/classroom/scene-deep-link';
 import { useRunCourse } from '@/lib/generation-run-client/use-run-course';
-import { pendingSceneFailureKey } from '@/lib/generation-run-client/failure-message';
-import { CourseGeneratingPlaceholder } from './CourseGeneratingPlaceholder';
+import {
+  pendingSceneFailureText,
+  translateFailureText,
+} from '@/lib/generation-run-client/failure-message';
+import { PblActivityProvider } from '@/components/scene-renderers/pbl/v3/activity-provider';
 
 const log = createLogger('Classroom');
 
@@ -58,7 +62,15 @@ const LOAD_UNAVAILABLE_ERROR = 'load-unavailable';
 // stage_link can become visible shortly before its document. Probe only that
 // explicit availability gap, with a small bounded backoff; media conversion
 // and ordinary failures never enter this schedule.
-export function ClassroomSurface({
+export function ClassroomSurface(props: { classroomId: string; variant?: 'page' | 'pane' }) {
+  return (
+    <PblActivityProvider classroomId={props.classroomId}>
+      <ClassroomSurfaceContent {...props} />
+    </PblActivityProvider>
+  );
+}
+
+function ClassroomSurfaceContent({
   classroomId,
   variant = 'page',
 }: {
@@ -85,6 +97,7 @@ export function ClassroomSurface({
   const loadEpochRef = useRef(0);
 
   const { mayGenerate, refreshOwnership } = useClassroomSession({ classroomId, variant });
+  useEditModeFreshness(classroomId, variant);
 
   const loadClassroom = useCallback(
     async (isEffectCurrent: () => boolean): Promise<ClassroomLoadOutcome> => {
@@ -282,7 +295,7 @@ export function ClassroomSurface({
   // The pending scene's failure card shows the first outline not yet produced;
   // the run's guidance belongs there only when that is the scene it stopped at.
   const pendingOutlineId = useStageStore((s) => s.generatingOutlines[0]?.id);
-  const failureKey = pendingSceneFailureKey(runCourse.failure, pendingOutlineId);
+  const failureText = pendingSceneFailureText(runCourse.failure, pendingOutlineId);
 
   const view = resolveClassroomSurfaceView({
     variant,
@@ -307,7 +320,9 @@ export function ClassroomSurface({
               : 'h-screen flex flex-col overflow-hidden'
           }
         >
-          {view === 'loading' ? (
+          {view === 'loading' && variant === 'pane' ? (
+            <PaneLoadingSurface label={t('common.loadingClassroom')} />
+          ) : view === 'loading' ? (
             <div className="flex-1 flex items-center justify-center bg-gray-50 dark:bg-gray-900">
               <div className="flex flex-col items-center gap-3 text-muted-foreground">
                 <Loader2 className="h-8 w-8 animate-spin" />
@@ -364,24 +379,47 @@ export function ClassroomSurface({
                 </button>
               </div>
             </div>
-          ) : variant === 'pane' && runCourse.generation ? (
-            // The pane is edit-locked and a course being generated is
-            // read-only until its run completes: say so rather than show an
-            // edit chrome that cannot resolve. The run completing clears
-            // `generation` and the course mounts here by itself.
-            <CourseGeneratingPlaceholder
-              status={runCourse.generation.status}
-              href={runCourse.generation.href}
-            />
           ) : (
             <Stage
               classroomId={classroomId}
-              generationFailureMessage={failureKey ? t(failureKey) : undefined}
+              generationFailureMessage={failureText && translateFailureText(failureText, t)}
               onRetryOutline={mayGenerate && runCourse.runId ? runCourse.retryOutline : undefined}
             />
           )}
         </div>
       </MediaStageProvider>
     </ThemeProvider>
+  );
+}
+
+/**
+ * A pane's classroom while its document loads: the ground and the dock where they
+ * are about to be, so switching course tabs swaps the content in place rather than
+ * flashing a different layout for the moment a load takes. The spinner comes in only
+ * if the load turns out to be a real wait.
+ */
+function PaneLoadingSurface({ label }: { readonly label: string }) {
+  return (
+    <div
+      className="classroom-pane-loading flex min-h-0 flex-1 flex-col"
+      data-testid="classroom-pane-loading"
+    >
+      <div className="classroom-pane-loading-canvas flex min-h-0 flex-1 items-center justify-center bg-gray-50 dark:bg-gray-900">
+        <div className="ws-load-late flex flex-col items-center gap-3 text-muted-foreground">
+          <Loader2 className="h-8 w-8 animate-spin" />
+          <p>{label}</p>
+        </div>
+      </div>
+      <div className="classroom-pane-loading-dock h-[192px] shrink-0 border-t border-gray-100 bg-white/60 dark:border-gray-800 dark:bg-gray-800/60">
+        <div className="classroom-pane-loading-mobile" aria-hidden="true">
+          <div className="classroom-pane-loading-roles">
+            <span />
+            <span />
+            <span />
+          </div>
+          <div className="classroom-pane-loading-speech" />
+        </div>
+      </div>
+    </div>
   );
 }

@@ -3,6 +3,7 @@
 CLAUDE.local.md
 .claude
 .superpowers
+.codegraph/
 
 # dependencies
 /node_modules
@@ -33,8 +34,6 @@ CLAUDE.local.md
 /build
 /dist
 
-# generated: synced from packages/@openmaic/importer/dist for runtime URL import
-/public/vendor/maic-importer
 /public/vendor/standalone-player
 
 # misc
@@ -76,6 +75,7 @@ next-env.d.ts
 # docs
 /docs
 # Eval results
+eval/whiteboard-shapes/results/
 eval/whiteboard-layout/results/
 eval/outline-language/results/
 eval/orchestration/results/
@@ -94,3 +94,15 @@ e2e/__screenshots-619/
 
 # Operator model configuration (see openmaic.yml in RFC #1701); it names secrets via ${VAR}
 /openmaic.yml
+
+# Temporary render-service sources extracted by the mixed-pool regression test
+render-service/.owner-bound-parent-*/
+
+# Generated, self-hosted Monaco assets
+/public/code-editor/
+
+# Generated interactive libraries
+/public/vendor/interactive
+
+# Local forced-child eval results
+eval/orchestration/results-child-failure/

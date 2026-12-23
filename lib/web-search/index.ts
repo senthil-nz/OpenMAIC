@@ -1,14 +1,19 @@
+import 'server-only';
+
 import { searchWithBaidu } from './baidu';
 import { searchWithBocha } from './bocha';
 import { searchWithBrave } from './brave';
 import { searchWithClaude } from './claude';
+import { searchWithDeepSeek } from './deepseek';
 import { searchWithDoubao } from './doubao';
 import { searchWithExa } from './exa';
+import { searchWithFirecrawl } from './firecrawl';
+import { searchWithKimi } from './kimi';
 import { searchWithMiniMax } from './minimax';
 import { searchWithSearxng } from './searxng';
 import { searchWithTavily } from './tavily';
 import type { WebSearchResult } from '@/lib/types/web-search';
-import type { BaiduSubSources, WebSearchProviderId } from './types';
+import type { WebSearchProviderId } from './types';
 
 export { formatSearchResultsAsContext } from './format';
 
@@ -18,20 +23,10 @@ export async function searchWeb(params: {
   apiKey?: string;
   maxResults?: number;
   baseUrl?: string;
-  baiduSubSources?: BaiduSubSources;
   claudeModelId?: string;
   signal?: AbortSignal;
 }): Promise<WebSearchResult> {
-  const {
-    providerId,
-    query,
-    apiKey = '',
-    maxResults,
-    baseUrl,
-    baiduSubSources,
-    claudeModelId,
-    signal,
-  } = params;
+  const { providerId, query, apiKey = '', maxResults, baseUrl, claudeModelId, signal } = params;
 
   const abortOptions = signal ? { signal } : {};
 
@@ -42,7 +37,6 @@ export async function searchWeb(params: {
         apiKey,
         maxResults,
         baseUrl,
-        subSources: baiduSubSources,
         ...abortOptions,
       });
     case 'bocha':
@@ -64,10 +58,16 @@ export async function searchWeb(params: {
         maxResults,
         ...abortOptions,
       });
+    case 'deepseek':
+      return searchWithDeepSeek({ query, apiKey, maxResults, baseUrl, ...abortOptions });
     case 'doubao':
       return searchWithDoubao({ query, apiKey, maxResults, baseUrl, ...abortOptions });
     case 'exa':
       return searchWithExa({ query, apiKey, maxResults, baseUrl, ...abortOptions });
+    case 'firecrawl':
+      return searchWithFirecrawl({ query, apiKey, maxResults, baseUrl, ...abortOptions });
+    case 'kimi':
+      return searchWithKimi({ query, apiKey, maxResults, baseUrl, ...abortOptions });
     case 'minimax':
       return searchWithMiniMax({ query, apiKey, maxResults, baseUrl, ...abortOptions });
     case 'searxng':

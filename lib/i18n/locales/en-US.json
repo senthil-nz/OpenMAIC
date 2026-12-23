@@ -1,5 +1,6 @@
 {
   "common": {
+    "back": "Back",
     "you": "You",
     "confirm": "Confirm",
     "cancel": "Cancel",
@@ -10,6 +11,21 @@
     "close": "Close"
   },
   "home": {
+    "resumeGeneration": "Continue generation",
+    "emptyLibraryTitle": "Your classes start here",
+    "emptyLibraryBody": "Create a course on the homepage. You can return here to continue learning.",
+    "mobileTitle": "What would you like to learn?",
+    "mobileSubtitle": "Tell us your topic. AI will build an interactive classroom.",
+    "mobilePlaceholder": "Enter a learning topic, or upload materials",
+    "courseOptions": "Course options",
+    "courseMaterials": "Course materials",
+    "courseMaterialsCount": "Course materials · {{n}} attached",
+    "backToCourseOptions": "Back to course options",
+    "materialsDone": "Done",
+    "allSettings": "All settings",
+    "examplesLabel": "Try an example",
+    "examplePython": "Learn Python from scratch",
+    "exampleFourier": "Explain the Fourier transform with intuitive examples",
     "slogan": "Generative Learning in Multi-Agent Interactive Classroom",
     "greetingWithName": "Hi, {{name}}"
   },
@@ -55,7 +71,8 @@
     "materialFailed": "Failed",
     "materialRetry": "Retry",
     "materialMediaLabel": "Audio/video",
-    "materialUnavailable": "This material is no longer available. Remove it and attach the file again."
+    "materialUnavailable": "This material is no longer available. Remove it and attach the file again.",
+    "usingAccount": "Using {{provider}}"
   },
   "export": {
     "pptx": "Export PPTX",
@@ -72,6 +89,7 @@
     "exportFailed": "Export failed",
     "classroomZip": "Export Classroom ZIP",
     "classroomZipDesc": "Course structure + media files",
+    "viewerCopyHint": "Want an editable copy? Download it with “{{zip}}”, then use “{{importLabel}}” in {{courses}}.",
     "html": "Export as HTML",
     "htmlDesc": "Single offline file that plays on its own",
     "htmlWithNarration": "With narration and video",
@@ -96,6 +114,7 @@
       "emptyClassroom": "This classroom has no scenes.",
       "unsupportedScene": "This scene isn't available in the offline export.",
       "interactiveTitle": "Interactive scene",
+      "interactiveMoreBelow": "More below",
       "videoUnavailable": "Video isn't included in the offline export",
       "quizSubmit": "Submit",
       "quizRetry": "Try again",
@@ -149,6 +168,9 @@
     "videoQueueFull": "The render queue is busy. Please try again shortly.",
     "videoRenderInProgress": "A render is already in progress. Please try again shortly.",
     "videoTooLarge": "The export archive exceeds the service's size limit.",
+    "videoUploading": "Uploading video project...",
+    "videoQueued": "Waiting in render queue...",
+    "videoQueuePosition": "In queue, position {{position}}",
     "videoWarnings": "{{assets}} asset(s) missing and {{diagnostics}} issue(s) in the export report.",
     "videoMp4Success": "Video rendered",
     "videoServiceUnavailable": "Render service not configured — downloaded the project ZIP for local rendering.",
@@ -226,8 +248,12 @@
     "endQA": "End Q&A",
     "softClosing": "Continue discussion",
     "error": {
+      "toolCallingRequired": "Classroom chat requires a model that supports tool calling. Select one for the classroom slot in Settings → Course Model Config, or contact your administrator if this setting is managed.",
+      "geminiNativeRequired": "Gemini classroom interaction requires Google native. Add Google (google preset) in Settings → Model Services, then select it for “Classroom” in Course Model Config. If this configuration is managed, contact your administrator.",
       "emptyAgentResponses": "Agents returned empty responses; discussion stopped. Try again or check your model settings.",
-      "streamInterrupted": "Stream ended unexpectedly; discussion didn't complete. Please try again."
+      "streamInterrupted": "Stream ended unexpectedly; discussion didn't complete. Please try again.",
+      "teacherNoResponse": "The teacher didn't respond. Please try again.",
+      "teacherIncomplete": "The teacher couldn't finish responding. Please try again."
     },
     "elementReference": {
       "whiteboardChanged": "The referenced whiteboard element has changed or is no longer available. Select it again or remove the reference before sending.",
@@ -246,10 +272,7 @@
         "audioMetadata": "Audio (metadata only)"
       }
     },
-    "interactiveRuntimeError": {
-      "title": "This interactive failed to run",
-      "dismiss": "Dismiss"
-    },
+    "interactiveMoreBelow": "More below",
     "tabs": {
       "lecture": "Notes",
       "chat": "Chat"
@@ -326,19 +349,32 @@
     "confirmSwitchTitle": "Switch Scene",
     "confirmSwitchMessage": "A topic is currently in progress. Switching scenes will end the current topic. Are you sure?",
     "generatingNextPage": "Scene is being generated, please wait...",
-    "courseComplete": "Course complete",
-    "rotateTip": "Turn your phone sideways for a bigger slide",
-    "rotateTipDismiss": "Dismiss",
     "fullscreen": "Fullscreen",
     "exitFullscreen": "Exit Fullscreen",
     "editCourse": "Edit course",
     "doneEditing": "Done editing",
-    "proModeDisabledHint": "Editing isn't available on this page — open a course slide to edit with Pro mode."
+    "editDisabledHint": "Editing isn't available on this page — open a course slide to edit it.",
+    "editToggle": "Edit",
+    "openInWorkspace": "Open in workspace",
+    "openInWorkspaceHint": "Open in the workspace, to keep working on this course in a conversation",
+    "makeOwnCourse": "Make your own course",
+    "makeOwnCourseHint": "Start your own course in the workbench",
+    "dock": {
+      "collapse": "Collapse the dock",
+      "expand": "Expand the dock",
+      "resize": "Resize the dock"
+    },
+    "chatPanel": {
+      "expand": "Show conversation panel",
+      "collapse": "Hide conversation panel"
+    }
   },
   "edit": {
-    "proMode": "Pro",
     "undo": "Undo",
     "redo": "Redo",
+    "courseHistory": {
+      "stepExpired": "That step can no longer be undone"
+    },
     "delete": "Delete",
     "title": "Editing · {{type}}",
     "unsupportedScene": "{{type}} is not editable yet",
@@ -464,8 +500,6 @@
       "addSlide": "Add slide",
       "duplicate": "Duplicate",
       "delete": "Delete",
-      "deleted": "Deleted",
-      "undo": "Undo",
       "copySuffix": "(copy)",
       "untitledSlide": "Untitled slide",
       "collapse": "Collapse rail",
@@ -475,6 +509,7 @@
       "moreActions": "More actions",
       "rename": "Rename",
       "sceneIncomplete": "This page has incomplete content",
+      "sceneHasErrors": "This page has errors",
       "addPage": "Add page",
       "nextPage": "Next page",
       "prevPage": "Previous page"
@@ -562,7 +597,19 @@
       "whiteboardLatex": "Formula",
       "whiteboardTable": "Table",
       "action": "Action",
-      "discussion": "Discussion"
+      "discussion": "Discussion",
+      "playVideo": "Play video",
+      "whiteboardChart": "Whiteboard chart",
+      "whiteboardLine": "Whiteboard line",
+      "whiteboardClear": "Clear whiteboard",
+      "whiteboardDelete": "Remove from whiteboard",
+      "whiteboardClose": "Close whiteboard",
+      "whiteboardCode": "Code block",
+      "whiteboardEditCode": "Edit code",
+      "widgetHighlight": "Highlight in activity",
+      "widgetSetState": "Set activity state",
+      "widgetAnnotation": "Annotate activity",
+      "widgetReveal": "Reveal in activity"
     },
     "element": {
       "toolbar": "Element toolbar",
@@ -627,12 +674,6 @@
     "timeline": {
       "title": "Narration script",
       "regenAllTts": "Regenerate all voiceover",
-      "voiceAll": "Voice all",
-      "counts": "{{speech}} narration · {{cue}} cues",
-      "panLeft": "Pan left",
-      "panRight": "Pan right",
-      "collapseAxis": "Collapse to axis",
-      "expandTrack": "Expand track",
       "emptyHint": "Drag actions onto the axis to start, or let MAIC Agent generate narration.",
       "speechPlaceholder": "Enter this narration line…",
       "reorder": "Drag to reorder",
@@ -644,13 +685,15 @@
       "fieldElement": "Element",
       "fieldContent": "Content",
       "addDiscussionExists": "Only one discussion per scene",
-      "discussionTerminal": "END",
       "discussionTerminalHint": "A discussion stays at the end of the scene (one per scene)",
-      "discussionTopicPlaceholder": "Discussion topic (required)",
-      "discussionPromptPlaceholder": "Guidance prompt (optional)",
+      "discussionTopicPlaceholder": "Required",
+      "discussionPromptPlaceholder": "Optional",
+      "discussionTopicLabel": "Discussion topic",
+      "discussionPromptLabel": "Guidance prompt",
       "discussionAgent": "Initiator",
       "discussionAgentUnset": "Unspecified",
-      "addAction": "Add action"
+      "addAction": "Add action",
+      "fieldState": "State"
     },
     "picker": {
       "title": "Insert action",
@@ -734,8 +777,7 @@
       "moveDown": "Move down",
       "removeFromClass": "Remove from class",
       "aiClassmates": "AI classmates · {{count}}",
-      "addRole": "Add role",
-      "shortTitle": "Roster"
+      "addRole": "Add role"
     },
     "elementRef": {
       "remove": "Remove reference {{label}}",
@@ -746,21 +788,6 @@
     "dock": {
       "elementRefHint": "Element references — pick elements to send with your next message",
       "globalTools": "Global tools"
-    }
-  },
-  "classroomComplete": {
-    "title": "Course complete",
-    "trailLabels": {
-      "slide": "pages",
-      "quiz": "quizzes",
-      "interactive": "interactives",
-      "pbl": "projects"
-    },
-    "quizScoreLabel": "{{correct}} / {{total}} correct",
-    "encouragement": {
-      "high": "Outstanding — you nailed it.",
-      "mid": "Solid work — keep it up.",
-      "low": "A good start — review and try again."
     }
   },
   "whiteboard": {
@@ -778,7 +805,11 @@
     "restore": "Restore",
     "noHistory": "No history yet",
     "restored": "Whiteboard restored",
-    "elementCount": "{{count}} elements"
+    "elementCount": "{{count}} elements",
+    "mobileEmpty": "No board notes yet",
+    "mobileEmptyHint": "Derivations, formulas and diagrams the teacher adds will appear here",
+    "zoomIn": "Zoom in",
+    "zoomOut": "Zoom out"
   },
   "quiz": {
     "title": "Quiz",
@@ -911,7 +942,8 @@
         "emptyChatHint": "Your project walkthrough with {{name}} will start here.",
         "continueError": "Unable to continue: {{error}}",
         "stillTyping": "Still typing",
-        "handoverHint": "Click \"Continue to Next Stage\" to keep going."
+        "handoverHint": "Click \"Continue to Next Stage\" to keep going.",
+        "emptyOutput": "No new response came through this turn. Please try again."
       },
       "scene": {
         "expand": "Expand",
@@ -1074,6 +1106,7 @@
     "rename": "Rename",
     "renamePlaceholder": "Enter classroom name",
     "renameFailed": "Failed to rename classroom",
+    "saveRefused": "Your changes weren't saved: you don't have permission to edit this course.",
     "searchPlaceholder": "Search courses...",
     "searchAriaLabel": "Search courses",
     "clearSearch": "Clear",
@@ -1119,22 +1152,24 @@
     "runPaused": "Paused"
   },
   "upload": {
-    "pdfSizeLimit": "Supports PDF files up to 50MB",
-    "courseMaterialFormats": "Supports {{formats}} — up to {{size}}MB per file",
+    "courseMaterialFormats": "Supports {{formats}}",
     "formatListSeparator": ", ",
     "generateFailed": "Failed to generate classroom, please try again",
     "requirementPlaceholder": "Tell me anything you want to learn, e.g.\n\"Teach me Python from scratch in 30 minutes\"\n\"Explain Fourier Transform on the whiteboard\"\n\"How to play the board game Avalon\"",
     "requirementRequired": "Please enter course requirements",
-    "fileTooLarge": "File too large. Please select a file smaller than 50MB",
+    "fileTooLarge": "File too large. Compress or split the file and try again.",
     "courseMaterialCountLimit": "You can upload up to 5 course material files",
-    "courseMaterialTotalSizeLimit": "Total course material size must be under 150MB",
+    "courseMaterialTotalSizeLimit": "The files for this course exceed the {{size}} total limit.",
     "unsupportedCourseMaterial": "{{parser}} can't read this file type. Supported: {{formats}}",
     "unsupportedMaterialFormat": "This format isn't supported by the current extractor. Switch the extractor or pick a different file.",
     "materialQuotaExceeded": "Your material storage is full. Delete some materials and try again.",
     "materialUploadFailed": "Uploading {{name}} failed. Please try again.",
-    "materialTooLarge": "{{name}} is too large: a material can be at most {{size}}."
+    "materialTooLarge": "{{name}} exceeds the {{size}} file limit.",
+    "courseMaterialDocumentLimit": "Documents and images: up to {{size}} per file",
+    "courseMaterialBundleLimit": "Up to {{count}} files per course, {{size}} total"
   },
   "generation": {
+    "qwenCloneNewGenerationHint": "This saved voice must be cloned again. Upload suitable reference audio in voice settings, select the new voice, then start a new generation. Retrying this paused run keeps its original voice.",
     "quotaExhausted": "Generation quota has been exhausted. Check your plan allowance or account balance, or contact your administrator before retrying.",
     "pdfLoadFailed": "Failed to load PDF file, please try again",
     "pdfParseFailed": "PDF parsing failed",
@@ -1267,6 +1302,8 @@
     },
     "apiKey": "API Key",
     "apiKeyDesc": "Configure your API key",
+    "credentialStorageHint": "Encrypted on this instance's server",
+    "credentialStorageHintDetail": "Saved encrypted on this instance's server and used to call the provider for you. The operator of this deployment can access it, so only enter keys on instances you trust.",
     "apiBaseUrl": "API Endpoint URL",
     "apiBaseUrlDesc": "Configure your API endpoint URL",
     "apiKeyRequired": "API key cannot be empty",
@@ -1344,11 +1381,57 @@
       "ollama": "Ollama (Local)",
       "tavily": "Tavily",
       "exa": "Exa",
+      "firecrawl": "Firecrawl",
       "bocha": "Bocha",
       "brave": "Brave Search",
       "baidu": "Baidu",
       "claude": "Claude",
-      "searxng": "SearXNG"
+      "searxng": "SearXNG",
+      "builtin": "Built-in reader",
+      "chatgpt-plan": "ChatGPT plan"
+    },
+    "chatgptPlan": {
+      "usageLimit": "OpenMAIC has reached its limit on your ChatGPT plan. Check your usage in ChatGPT settings. https://chatgpt.com/settings/usage",
+      "connectInSettings": "Connect your ChatGPT account in Settings → Token Plan, then try again.",
+      "accountIneligible": "This account cannot use its ChatGPT plan in OpenMAIC. Choose another account or model.",
+      "accountUnconfirmed": "ChatGPT couldn't confirm your account. Try again. If the problem persists, sign in again in settings.",
+      "requestUnsupported": "Your ChatGPT plan does not support this request. Change the request or select another model.",
+      "requestTooLarge": "The request is too large. Try a shorter conversation or fewer attachments.",
+      "modelUnavailable": "The selected model is unavailable. Refresh the model list in settings and choose an available model.",
+      "differentAccount": "Use a different account",
+      "forgetConfirm": "Next time you sign in, you can choose a different ChatGPT account or workspace.",
+      "callbackSharingDisabled": "ChatGPT plan usage is off",
+      "usingPlan": "Using ChatGPT plan",
+      "callbackConnected": "ChatGPT is connected",
+      "callbackComplete": "You can close this tab and return to OpenMAIC.",
+      "callbackFailed": "ChatGPT sign-in did not finish",
+      "callbackReturn": "Return to OpenMAIC",
+      "signIn": "Continue with ChatGPT",
+      "signInAgain": "Sign in again",
+      "signInHint": "Use models from your ChatGPT plan without an API key.",
+      "reconnectHint": "Sign in with the ChatGPT account and workspace linked to this registration.",
+      "noticeBody": "Requests to these models count toward your ChatGPT plan. You can check your usage in ChatGPT settings.",
+      "noticeAccept": "Got it",
+      "waiting": "Finish signing in in the new tab. This page updates when you're done.",
+      "openSignIn": "Open the sign-in page",
+      "pasteToggle": "Paste the address instead",
+      "pasteHint": "After signing in, the new tab may not load. Copy its full address and paste it here.",
+      "returnAddress": "Return address",
+      "pasteSubmit": "Connect",
+      "refreshModels": "Refresh models",
+      "disconnectConfirm": "OpenMAIC will stop using your ChatGPT plan until you reconnect.",
+      "notRevoked": "The connection was removed here, but ChatGPT didn't confirm it. You can also disconnect OpenMAIC in your ChatGPT settings.",
+      "sharingDisabled": "Plan usage wasn't allowed for OpenMAIC when you signed in. Sign in again and allow it.",
+      "reauthRequired": "The ChatGPT connection has expired. Sign in again to continue.",
+      "unavailableDisabled": "ChatGPT sign-in is turned off for this installation.",
+      "unavailableNotPersonal": "This provider is available on personal installations only.",
+      "errorExpired": "This sign-in link is no longer valid. Sign in again.",
+      "errorDenied": "The sign-in was cancelled in ChatGPT.",
+      "errorAccountMismatch": "This registration belongs to another ChatGPT account. Sign in with that account or choose “Use a different account” in OpenMAIC settings after disconnecting.",
+      "errorInvalidCallback": "That address doesn't belong to this sign-in. Copy the full address from the tab that opened after you approved.",
+      "errorFailed": "ChatGPT couldn't complete the request. Try again.",
+      "unavailable": "ChatGPT sign-in isn't available on this installation.",
+      "errorDisconnectFirst": "Disconnect the current ChatGPT account first."
     },
     "modelCount": "models",
     "modelSingular": "model",
@@ -1372,7 +1455,7 @@
     "resetToDefaultDescription": "Restore model list to default configuration (API key and Base URL will be preserved)",
     "cannotDeleteBuiltInModel": "Cannot delete built-in model",
     "cannotEditBuiltInModel": "Cannot edit built-in model",
-    "noModelsAvailable": "No models available for testing",
+    "noModelsAvailable": "No models available",
     "providerMetadata": "Provider Metadata",
     "modelsManagementDescription": "Manage the models and capabilities available for this provider.",
     "howToUse": "How to Use",
@@ -1411,6 +1494,10 @@
     "providerDoubaoTTS": "Doubao TTS 2.0 (Volcengine)",
     "providerElevenLabsTTS": "ElevenLabs TTS",
     "providerMiniMaxTTS": "MiniMax TTS",
+    "providerXiaomiTTS": "Xiaomi MiMo TTS",
+    "providerXiaomiASR": "Xiaomi MiMo ASR",
+    "providerDeepSeekTTS": "DeepSeek TTS",
+    "providerDeepSeekASR": "DeepSeek ASR",
     "providerGoogleTTS": "Google Gemini TTS",
     "providerLemonadeTTS": "Lemonade TTS (Local)",
     "providerBrowserNativeTTS": "Browser Native TTS",
@@ -1452,10 +1539,22 @@
     "voxcpmStopPreview": "Stop preview",
     "voxcpmPreviewVoice": "Preview voice",
     "voxcpmDeleteVoice": "Delete voice",
+    "accountVoiceTitle": "{{provider}} voices",
+    "accountVoiceReferenceHint": "Upload {{minSeconds}}–60 seconds of clear speech. The sample is converted to 24 kHz mono WAV.",
+    "minimaxActivationHint": "The first preview or narration activates a new clone and may incur a MiniMax charge.",
+    "accountVoiceRemoveLocal": "Remove from this browser",
+    "accountVoiceDeleteRemote": "Delete from {{provider}}",
+    "accountVoiceDeleteConfirm": "Permanently delete “{{name}}” from your {{provider}} account? Classes and other apps using this voice will lose access.",
+    "accountVoiceDeleteFailed": "{{provider}} did not confirm that the voice was deleted.",
+    "elevenLabsVoiceVerification": "“{{name}}” has been created. The ElevenLabs account owner must verify the voice before it can be used.",
+    "elevenLabsVoiceCatalogueHint": "This service uses a configured voice list. To preview or select a new clone, ask your settings administrator to add its ID to the provider’s voices list.",
+    "elevenLabsVerifiedVoiceCatalogue": "After verification, ask your settings administrator to add this ID to the provider’s voices list.",
     "qwenCloneVoicesTitle": "Qwen TTS Cloned Voices",
     "qwenCloneUploadShort": "Upload",
-    "qwenCloneRefText": "Enter the verbatim transcript of the reference audio",
-    "qwenCloneRefAudioHint": "Use a clean 1–60 second voice sample. A 10–20 second sample is recommended; audio is converted to 24 kHz mono PCM WAV.",
+    "qwenCloneRefAudioHint": "Use a clean 5–60 second voice sample (10–20 seconds recommended). Audio is converted to 24 kHz mono PCM WAV.",
+    "qwenCloneMigrationHint": "This saved voice needs to be cloned again. Upload its reference audio in voice settings.",
+    "qwenCloneNeedsReclone": "Needs re-clone",
+    "qwenCloneRecloneRequired": "Incompatible with the current cloning model. Upload its reference audio again to re-clone it.",
     "qwenCloneSaved": "Qwen cloned voice registered and saved",
     "qwenCloneSaveFailed": "Failed to register the Qwen cloned voice",
     "qwenCloneUnsupported": "Recording is not supported in this browser; upload an audio file instead.",
@@ -1714,7 +1813,6 @@
     "videoModel": "Video Generation Model",
     "providerSeedance": "Seedance (ByteDance)",
     "providerKling": "Kling (Kuaishou)",
-    "providerVeo": "Veo (Google)",
     "providerSora": "Sora (OpenAI)",
     "providerMiniMaxVideo": "MiniMax Video",
     "providerGrokVideo": "Grok Video (xAI)",
@@ -1753,12 +1851,6 @@
     "persistChangesLost": "Storage is working again, but changes you made while it was unavailable could not be saved and have been replaced by the last saved version.",
     "webSearchApiKeyPlaceholder": "Enter your search API key",
     "webSearchApiKeyPlaceholderServer": "Server key configured, optionally override",
-    "baiduSubSourceWeb": "Web Search",
-    "baiduSubSourceWebDescription": "General web pages from Baidu AI Search.",
-    "baiduSubSourceBaike": "Baidu Baike",
-    "baiduSubSourceBaikeDescription": "Encyclopedia entries from Baidu Baike.",
-    "baiduSubSourceScholar": "Baidu Scholar",
-    "baiduSubSourceScholarDescription": "Academic papers from Baidu Scholar.",
     "webSearchServerConfigured": "Server-side search API key is configured",
     "selectProvider": "Select Provider",
     "customProvider": "Custom",
@@ -1795,40 +1887,116 @@
     },
     "tokenPlan": {
       "nav": "Token Plan",
-      "title": "Token Plan Setup",
-      "desc": "Pick your token plan provider and enter the key — it auto-configures every adapted modality (LLM/image/video/speech/web search).",
       "selectPlan": "Select Provider",
+      "region": "Site",
+      "regionHintDomestic": "Showing plans for mainland China accounts.",
+      "regionHintInternational": "Showing plans for international accounts.",
       "apiKey": "API Key",
       "updateKey": "Update key",
       "modelsCount": "{{n}} models",
-      "capabilities": "Capabilities offered",
       "offeredNote": "Models offered by this plan. Pick the ones you want on the generation bar — availability depends on your plan tier, and unsupported models will error at generation time.",
+      "quotaTitle": "Plan quota",
+      "quotaRemaining": "{{percent}}% left",
+      "quotaCalls": "{{used}} / {{total}} calls used",
+      "quotaUnlimited": "Unlimited",
+      "quotaExhausted": "Used up",
+      "quotaUnknown": "Remaining unknown",
+      "quotaResetsAt": "Resets {{time}}",
+      "quotaResetUnknown": "Reset time unavailable",
+      "quotaNoReset": "Pay-as-you-go account — billed per token with no periodic reset.",
+      "deploymentUsage": "Deployment usage",
+      "deploymentUsageNote": "Server-wide calls across all workspaces",
       "statusConnected": "Connected",
-      "keyStorage": "The key is kept on the server, encrypted, and never shown again. Connecting applies this plan’s recommended models to the course stages; if that would replace what a stage uses now (a model you picked or the server’s default), you are asked first.",
-      "saveKey": "Save & enable",
+      "applyModelsNote": "Applies this plan's recommended defaults. If any stage already has a model, you'll be asked before replacing it.",
+      "saveKey": "Connect plan",
       "cancelKeyUpdate": "Cancel update",
-      "manageAccount": "Manage account",
       "disconnect": "Disconnect",
       "disconnectTitle": "Disconnect this plan?",
       "disconnectBody": "After disconnecting, this plan will no longer be used for new requests. Your subscription with the provider is not cancelled.",
       "statusNotConnected": "Not connected",
-      "balanceManagement": "Balance management",
-      "modelPlan": "View model plan",
       "planNoteEntitlement": "Plan capabilities and pricing are determined by the provider.",
       "planUnavailable": "Model not disclosed",
       "planNoteEditable": "This is the default setup; each node's model can be changed in Course Model Config.",
       "capImage": "Image generation",
+      "capImageShort": "Image",
       "capLlm": "Text generation",
+      "capLlmShort": "LLM Chat",
       "capTts": "Speech synthesis",
+      "capTtsShort": "Speech",
       "capVideo": "Video generation",
+      "capVideoShort": "Video",
       "capWebSearch": "Web search",
+      "capWebSearchShort": "Web Search",
+      "capWebFetch": "Web fetch",
+      "capWebFetchShort": "Web Fetch",
+      "capAsr": "Speech recognition",
+      "capDocument": "Document parsing",
       "saved": "Connection settings saved",
       "stageInteractive": "Interactive",
       "stageSlide": "Slides",
       "applyTitle": "Use this plan’s recommended setup?",
       "applyBody": "{{name}} recommends its own models for these stages. Using them replaces what each one uses now, the server's defaults included:",
       "applyKeep": "Keep my current setup",
-      "applyRecommended": "Use plan’s recommended setup"
+      "applyRecommended": "Use plan’s recommended setup",
+      "subtitle": "Connect a subscription to use its models and services.",
+      "connectedCount": "Connected ({{n}})",
+      "availableCount": "Available ({{n}})",
+      "priorityOrder": "Priority order",
+      "priorityNote": "Higher-ranked plans serve shared capabilities first.",
+      "setUp": "Set up",
+      "regionGlobal": "Global",
+      "payAsYouGo": "Pay-as-you-go",
+      "keyLabel": "Key",
+      "priority": "Priority #{{n}}",
+      "connectHint": "Paste your {{name}} plan API key to auto-configure its capabilities.",
+      "consoleLink": "{{name}} Console",
+      "portalLink": "{{name}} Portal",
+      "platformLink": "{{name}} Platform",
+      "more": "More",
+      "subscribeOn": "Subscribe ({{site}})",
+      "connectTitle": "Connect {{name}}",
+      "missingCapability": "Not in tier: {{name}}",
+      "missingCapabilityShort": "No {{name}}",
+      "listSeparator": ", ",
+      "deploymentConnection": "deployment connection",
+      "workspaceConnection": "workspace connection",
+      "quotaNa": "Quota n/a",
+      "quotaLeft": "left",
+      "quotaUpdatedAt": "Updated {{time}}",
+      "windowHours": "{{n}}-hour window",
+      "windowWeek": "Weekly window",
+      "windowMonth": "This month",
+      "balanceTitle": "Account balance",
+      "balanceOf": "{{currency}} balance",
+      "openPlatform": "Open platform",
+      "checkBalance": "Check balance",
+      "quotaUnavailableTitle": "Quota can't be looked up here for {{name}}",
+      "quotaUnavailableBody": "Check what is left on the {{name}} site.",
+      "capsTitle": "Capabilities in OpenMAIC",
+      "capsTitlePreview": "What connecting this plan enables",
+      "capsCount": "{{serving}} active · {{included}} of {{total}} included",
+      "capsCountPreview": "{{included}} of {{total}} capabilities included",
+      "capActive": "Active",
+      "capIncluded": "Included",
+      "capNotInTier": "Not in tier",
+      "capUnavailable": "Unavailable",
+      "capNotOffered": "Not offered",
+      "capViaPlan": "Through {{name}}",
+      "searchBy": "{{name}} search",
+      "notInTierReason": "Excluded from your current {{name}} tier",
+      "unavailableReason": "Not available on this connection",
+      "notOfferedBy": "Not offered by {{name}}",
+      "routeDefault": "Default · {{target}}",
+      "routeOther": "Included · {{target}} active",
+      "routeHandledBy": "Not offered · Handled by {{target}}",
+      "routeOff": "Turned off",
+      "routeUnset": "No default set",
+      "routeInvalid": "Default setting is invalid",
+      "stageRoutes": "(+{{n}} stage routes)",
+      "moreModels": "+ {{n}} models",
+      "alsoProvides": "Also provides {{list}} with the same key.",
+      "modelsRouting": "Models & default routing",
+      "viewStats": "View stats"
     },
     "skills": {
       "nav": "Skills",
@@ -1934,6 +2102,12 @@
     "mineruSelfHostFormatsNote": "PDF and image parsing require the mineru[pipeline] or mineru[core] extras on your MinerU server. Lightweight mineru-api installs may only handle Office documents.",
     "modelId": "Model ID",
     "modelIdPlaceholder": "e.g., gpt-4o",
+    "contextWindowTokens": "Context window (tokens)",
+    "contextWindowTokensPlaceholder": "e.g., 1000000",
+    "contextWindowHint": "Optional. Applies only to models the built-in catalogue does not know; compaction and the context budget check plan with it. Leave empty for the default.",
+    "contextWindowInvalid": "Enter a positive whole number of tokens, or leave it empty.",
+    "supportsImages": "Supports images",
+    "supportsImagesHint": "Optional. Applies only to models the built-in catalogue does not know; lets the agent see images such as scene previews.",
     "modelSelectedViaVoice": "Model is determined by voice selection",
     "modelServices": {
       "configured": "Configured",
@@ -1945,13 +2119,16 @@
         "providers": "Configure credentials, endpoints and model catalogs for language model services",
         "tts": "Configure speech synthesis services, voices and models",
         "video": "Configure credentials and model catalogs for video generation services",
-        "webSearch": "Configure web search services and retrieval sources"
+        "webSearch": "Configure web search services and retrieval sources",
+        "webFetch": "Configure web page extraction services"
       },
       "nav": "Model Services",
       "notConfigured": "Not configured",
       "notConfiguredHint": "Not configured yet — fill in credentials to enable it",
       "pending": "Pending setup",
-      "ready": "Ready"
+      "ready": "Ready",
+      "preview": "Preview",
+      "manageUsage": "Manage usage"
     },
     "models": "Models",
     "more": "More actions",
@@ -1966,14 +2143,14 @@
       "international": "International"
     },
     "providerName": "Name",
-    "providerNamePlaceholder": "e.g., My OpenAI Proxy",
+    "providerNamePlaceholder": "e.g., my-relay",
     "providers": "LLM",
     "requestUrl": "Request URL",
     "reset": "Reset",
     "resetConfirmDescription": "This will remove all custom models and restore the built-in default model list. API key and Base URL will be preserved.",
     "resetToDefault": "Reset to Default",
     "saveModel": "Save",
-    "searxngServerOnlyNotice": "SearXNG must be configured on the server. Set the SEARXNG_BASE_URL environment variable (or the web-search section in server-providers.yml). Client-supplied instance URLs are not accepted.",
+    "searxngServerOnlyNotice": "In openmaic.yml, declare a provider with preset: searxng and its baseUrl, then assign its ID to slots.webSearch.",
     "serverConfigured": "Server",
     "serverConfiguredNotice": "This provider is managed by the server and can't be edited here.",
     "startRecording": "Start Recording",
@@ -2013,10 +2190,11 @@
       "showKey": "Show key",
       "hideKey": "Hide key",
       "inUse": "In use",
-      "modelFromCatalogue": "The model's name, capabilities and context window come from the built-in catalogue.",
+      "modelFromCatalogue": "The model's name and capabilities come from the built-in catalogue.",
       "modelWhenInUse": "Used once this service is selected in Course Model Config.",
       "planServer": "Configured by the server",
       "providerIdHint": "Saved as \"{{id}}\"",
+      "providerNameNeedsLatin": "The name needs at least one letter a–z or digit to be saved as an id.",
       "openaiCompatible": "OpenAI-compatible",
       "notNarration": "This service is not the workspace's narration.",
       "useForNarration": "Use for narration",
@@ -2118,7 +2296,7 @@
         },
         "classroom": {
           "name": "Classroom",
-          "desc": "Discussion, quiz grading and projects while learning."
+          "desc": "Discussion, quiz grading and projects while learning. Classroom chat needs a model that supports tool calling."
         },
         "agent": {
           "name": "Agent",
@@ -2147,6 +2325,14 @@
         "document": {
           "name": "Document parsing",
           "desc": "Reads uploaded documents."
+        },
+        "webFetch": {
+          "name": "Web Fetch",
+          "desc": "Lets the agent read web pages approved in the session."
+        },
+        "materialChapters": {
+          "name": "Chapter recognition",
+          "desc": "Identifies chapters and sections in long documents."
         }
       },
       "source": {
@@ -2160,12 +2346,15 @@
         "lines": {
           "rewrite": "Query",
           "search": "Search",
+          "fetch": "Fetch",
           "image": "Image",
-          "video": "Video"
+          "video": "Video",
+          "parse": "Parse",
+          "chapters": "Chapters"
         }
       },
       "empty": {
-        "prompt": "No language model yet. Set up a service in Model Services or connect a plan in Token Plan; its models fill the parts that are not set.",
+        "prompt": "Connect a service or subscription, then choose a language model here.",
         "open": "Open Model Services",
         "askAdmin": "No language model is configured. Ask the server's administrator to set one up."
       },
@@ -2192,30 +2381,192 @@
         "unconfirmed": "The server did not confirm that it was imported."
       }
     },
-    "serverConfiguredAddOwn": "To use your own credentials, add a separate provider."
+    "serverConfiguredAddOwn": "To use your own credentials, add a separate provider.",
+    "webFetchSettings": "Web Fetch",
+    "webFetchHint": "Choose how web pages are read. Hosted readers receive session-approved public URLs. Results remain untrusted, and failures do not switch readers.",
+    "webFetchApiKey": "API Key",
+    "webFetchSharedKeyHint": "This key is also used for chat with this provider. Changing or removing it affects chat.",
+    "autoConfirmRecommended": "Auto-confirm recommended answers",
+    "autoConfirmRecommendedDesc": "When the workbench agent asks a question and recommends an option, choose it after a short countdown if you don't respond. Any interaction stops the countdown."
   },
   "workspace": {
+    "knowledgeBase": {
+      "title": "Knowledge base",
+      "topLevel": "Top level",
+      "back": "Back",
+      "search": "Search names and file types",
+      "loading": "Loading…",
+      "retry": "Retry",
+      "loadMore": "Load more",
+      "failure": {
+        "more": "About this failure: {{reason}}",
+        "storage_full": {
+          "label": "Not enough storage",
+          "description": "There is not enough space to save the parsed results. Free up space and try again."
+        },
+        "source_unavailable": {
+          "label": "Original file unavailable",
+          "description": "The original file could not be read. Upload it again and retry."
+        },
+        "service_unavailable": {
+          "label": "Parsing service unavailable",
+          "description": "No parsing service is configured for this file type. Ask your administrator to configure one, then choose Parse again."
+        },
+        "media_too_long": {
+          "label": "Audio or video too long",
+          "description": "This parsing method handles audio or video up to {{minutes}} minutes. Shorten or split the file and upload it again."
+        },
+        "no_text_extracted": {
+          "label": "No text extracted",
+          "description": "No usable text was extracted this time. Check the content or try another file."
+        },
+        "pptx_no_text": {
+          "label": "No text found in the PPTX",
+          "description": "This presentation has no editable text or speaker notes. For image-only slides, configure a document service that supports PPTX OCR."
+        },
+        "processing_interrupted": {
+          "label": "Parsing did not finish",
+          "description": "Parsing could not be completed. You can try again later."
+        },
+        "pages_failed": {
+          "label": "PDF pages failed to parse",
+          "description": "PDF pages {{firstPage}}–{{lastPage}} failed to parse, so this material cannot be read yet. Try parsing it again later.",
+          "descriptionWithoutCount": "Some PDF pages failed to parse, so this material cannot be read yet. Try parsing it again later."
+        },
+        "too_many_pages": {
+          "label": "Too many pages",
+          "description": "This PDF has {{pages}} pages, more than the {{maxPages}}-page parsing limit. Split it and upload the parts, or upload only the chapters you need.",
+          "descriptionWithoutCount": "This PDF is over the {{maxPages}}-page parsing limit. Split it and upload the parts, or upload only the chapters you need.",
+          "descriptionWithoutLimit": "This PDF has more pages than the parsing service accepts. Split it and upload the parts, or upload only the chapters you need."
+        }
+      },
+      "status": {
+        "uploading": "Uploading",
+        "stored": "Stored · not parsed",
+        "parsing": "Parsing",
+        "searchable": "Searchable",
+        "failed": "Parse failed"
+      },
+      "column": {
+        "name": "Name",
+        "status": "Status",
+        "folder": "Folder",
+        "size": "Size",
+        "date": "Date"
+      },
+      "limits": {
+        "perFile": "Up to {{document}} per document or image, {{media}} per audio or video"
+      },
+      "usage": {
+        "summary": "Used {{used}} of {{max}} · {{count}} of {{maxCount}} files",
+        "fileStorage": "File storage, counted separately: {{used}} of {{max}} (includes parsed content and course media)",
+        "fileStorageUnlimited": "File storage, counted separately: {{used}} used (includes parsed content and course media)"
+      },
+      "empty": {
+        "title": "Your knowledge base is empty",
+        "body": "Upload your teaching materials, let the assistant organize and parse them, then pick them with @ while you prepare a course.",
+        "folder": "No materials in this folder yet",
+        "query": "No materials match “{{query}}”"
+      },
+      "upload": {
+        "button": "Upload materials",
+        "dismiss": "Dismiss"
+      },
+      "error": {
+        "load": "The knowledge base could not be loaded",
+        "busy": "Your account is being updated. Try again in a moment",
+        "identity": "Your sign-in changed. Reload the page",
+        "stale": "what is shown may be out of date",
+        "nameTaken": "Another folder already has this name",
+        "invalidName": "Enter a name of at most 255 characters",
+        "folderNameEmpty": "Enter a folder name",
+        "folderNameTooLong": "This folder name is too long",
+        "folderLimit": "You have reached the folder limit",
+        "notMovable": "This material cannot be moved",
+        "gone": "It no longer exists",
+        "save": "That did not work. Try again",
+        "notEmpty": "This folder still holds materials. Move them out first",
+        "materialNotFound": "Material not found.",
+        "folderNotFound": "Folder not found.",
+        "textUnavailable": "Material text is unavailable.",
+        "derivative": "A derivative is named after its source; rename the source instead.",
+        "moveTooMany": "Move at most {{limit}} materials at a time.",
+        "moveNotMovable": "Nothing was moved. Some selected materials are unavailable or cannot be moved.",
+        "toolFolderNameTooLong": "The folder name is too long (at most 40 half-width or 20 full-width characters).",
+        "toolFolderLimit": "The knowledge base already has the maximum of {{limit}} folders.",
+        "mediaUnsupported": "Only image, video or audio materials can be used as course media.",
+        "mediaStorageFull": "There is not enough storage for this media. Free space, then try again.",
+        "mediaNotFound": "Media material not found or has no media bytes."
+      },
+      "actions": {
+        "parse": "Parse",
+        "reparse": "Parse again",
+        "more": "More actions for {{name}}",
+        "rename": "Rename",
+        "delete": "Delete",
+        "open": "Open",
+        "downloadOriginal": "Download original",
+        "chat": "Chat with this material"
+      },
+      "folder": {
+        "new": "New folder",
+        "items": "{{count}} items",
+        "items_one": "{{count}} item",
+        "items_other": "{{count}} items"
+      },
+      "dialog": {
+        "cancel": "Cancel",
+        "close": "Close"
+      },
+      "delete": {
+        "materialTitle": "Delete “{{name}}”?",
+        "materialLinks": "Conversations that use it can no longer read it; text already in those conversations stays.",
+        "materialCourses": "Content already saved into a course is not affected.",
+        "cannotUndo": "This cannot be undone.",
+        "folderTitle": "Delete the folder “{{name}}”?",
+        "folderContents": "Files moved to the top level: {{count}}. No files will be deleted."
+      },
+      "conversationFailure": {
+        "serviceUnavailable": "No parser is configured for this file type. Ask an administrator to configure one."
+      }
+    },
     "untitledCourse": "Untitled course",
     "sceneCount": "{{count}} pages",
     "sceneCount_one": "{{count}} page",
     "sceneCount_other": "{{count}} pages",
     "courseLinkHint": "Open {{name}} in the right pane",
+    "courseLinkOpen": "Open",
     "courseLinkMore": "{{count}} more classroom(s)",
     "courseMention": {
+      "search": "Search classrooms and materials",
+      "searchMaterials": "Search materials",
+      "searchClassrooms": "Search classrooms",
+      "courseOrder": "Open classroom first, then recently updated",
+      "materialOrder": "Newest uploads first",
       "title": "Reference a classroom for this message",
+      "titleBoth": "Reference a classroom or attach knowledge base material to this message",
+      "titleMaterials": "Attach knowledge base material to this message",
       "empty": "No classroom matches",
       "alreadyNamed": "Already referenced",
       "remove": "Remove {{name}}",
       "pillHint": "This message references {{name}}",
       "notAccepted": "The server is temporarily unavailable. Please try again shortly.",
       "reference": "Reference {{name}}",
-      "capped": "Showing the first {{count}} — keep typing to narrow it down"
+      "capped": "Showing the first {{count}} — keep typing to narrow it down",
+      "classrooms": "Classrooms",
+      "knowledgeBase": "Knowledge base",
+      "emptyWithMaterials": "No classroom or material matches",
+      "attachMaterial": "Attach {{name}} to this message",
+      "materialUnavailable": "{{name}} can't be attached ({{reason}}). Open the knowledge base to see why and parse it again.",
+      "materialAttached": "Already in this conversation",
+      "materialStaged": "Already on this message",
+      "materialsCapped": "Showing the first {{count}} materials — keep typing to narrow it down",
+      "materialUnavailableGuidance": "{{name}} can't be attached. {{guidance}} You can manage it on the knowledge base page."
     },
     "heroTitle": "What will you create today?",
     "heroSubtitle": "Share an idea and turn it into a learning journey people can step into",
     "newSession": "New chat",
     "sections": {
-      "courses": "Courses",
       "sessions": "Chats"
     },
     "coursesEmpty": "No courses yet",
@@ -2224,12 +2575,15 @@
     "loadFailed": "Couldn't load",
     "retry": "Retry",
     "untitledSession": "Untitled chat",
-    "pagePosition": "Page {{index}} of {{total}}",
-    "exitPro": "Exit Pro",
     "navAria": "Workspace navigation",
     "homeAria": "Back to home",
     "currentSession": "Current chat",
     "startLearning": "Start learning",
+    "classroomMode": "Classroom mode",
+    "learningMode": "Learn",
+    "editingMode": "Edit",
+    "editingUnavailableGenerating": "Editing is unavailable while this course is generating.",
+    "editGuide": "Editing guide",
     "time": {
       "justNow": "Just now",
       "minutesAgo": "{{count}}m ago",
@@ -2242,11 +2596,10 @@
       "running": "Running",
       "succeeded": "Ready",
       "failed": "Needs attention",
-      "cancelled": "Stopped"
+      "cancelled": "Stopped",
+      "awaitingAnswer": "Waiting for your answer"
     },
     "backToWorkspace": "Back to workspace",
-    "searchPlaceholder": "Filter by name",
-    "searchAria": "Search {{section}}",
     "searchEmpty": "No matches",
     "showMore": "Show {{count}} more",
     "showLess": "Show less",
@@ -2259,6 +2612,8 @@
     "expandNavInto": "Expand navigation · {{section}}",
     "collapseChat": "Collapse conversation",
     "expandChat": "Conversation",
+    "talkAboutCourse": "Edit with AI",
+    "talkAboutCourseHint": "Open a new conversation about this course",
     "collapseClassroom": "Collapse classroom",
     "expandClassroom": "Classroom",
     "readOnlyBadge": "Read-only",
@@ -2268,7 +2623,6 @@
     "coursePausedDesc": "A page failed to generate. Retry it in the classroom; the course opens here once generation completes.",
     "viewGenerationProgress": "View generation progress",
     "openToRetry": "Open to retry",
-    "courseGeneratingRowHint": "Available once generation completes",
     "noCourseTitle": "No course open",
     "noCourseHint": "Open one from a course link in the conversation, or pick one from the list on the left — the conversation stays put",
     "resizeChatAria": "Drag to resize the conversation pane",
@@ -2277,7 +2631,6 @@
     "autoSaved": "Saved",
     "collapsedTitle": "Both panes are collapsed",
     "collapsedHint": "Use the tabs on the left to bring the conversation or the classroom back",
-    "moreUtilities": "More",
     "rowMore": "More actions for {{name}}",
     "folderDeleteHint": "The courses inside move back to the top level. Nothing is deleted.",
     "dropToUnfile": "Drop here to move out of the folder",
@@ -2291,11 +2644,181 @@
     "confirmDelete": "Confirm delete",
     "deleting": "Deleting…",
     "deleteFailed": "Couldn't delete. Please try again.",
-    "tabsAria": "Chats and courses",
     "courseTabsAria": "Open courses",
     "courseTabClose": "Close tab: {{name}}",
     "courseTabRunning": "Generating",
-    "foldersUnavailable": "Folders are not available in this build"
+    "foldersUnavailable": "Folders are not available in this build",
+    "composer": {
+      "attach": "Attach material",
+      "mentionCourse": "Reference a classroom",
+      "mentionCourseOrMaterial": "Reference a classroom or a knowledge base material",
+      "loadSkill": "Load a skill",
+      "skillMenuTitle": "Choose a course-design skill",
+      "skillsLoading": "Loading skills…",
+      "noSkillsAvailable": "No skills available",
+      "userSkillsGroup": "My Skills",
+      "builtinSkillsGroup": "Built-in Skills",
+      "skillsLoadFailed": "Skills failed to load. Click to retry",
+      "retrySkills": "Retry",
+      "noSkillMatch": "No Skills match “{{query}}”",
+      "launchPlaceholder": "Describe the learning experience you want to create",
+      "launchSend": "Start build"
+    },
+    "nav": {
+      "search": "Search",
+      "myCourses": "My courses"
+    },
+    "search": {
+      "placeholder": "Search chats, courses and materials",
+      "recentChats": "Recent chats",
+      "recentCourses": "Recent courses",
+      "courses": "Courses",
+      "materials": "Materials",
+      "actions": "Quick actions",
+      "searching": "Searching…",
+      "empty": "Nothing matches “{{query}}”",
+      "materialsFailed": "Couldn't search the knowledge base",
+      "themeAction": "Theme: {{name}}",
+      "languageAction": "Language: {{name}}"
+    },
+    "account": {
+      "signIn": "Sign in",
+      "menu": "Account and settings",
+      "profileSaved": "Saved",
+      "language": "Language",
+      "about": "About OpenMAIC",
+      "aboutBody": "An open-source platform that turns any topic into an interactive classroom with AI teachers and classmates. Released under the MIT license.",
+      "viewOnGithub": "View on GitHub",
+      "docs": "Docs",
+      "signOut": "Sign out",
+      "onboarding": "Getting started"
+    },
+    "coursesPage": {
+      "searchPlaceholder": "Search my courses",
+      "results": "Search results",
+      "allCourses": "All courses",
+      "emptyHint": "Describe a topic on the home page and your first class appears here.",
+      "makeCourse": "Make a class",
+      "pin": "Pin to top",
+      "unpin": "Unpin",
+      "pinned": "Pinned"
+    },
+    "fullscreen": {
+      "expand": "Full screen",
+      "collapse": "Exit full screen (Esc)"
+    },
+    "onboarding": {
+      "paneTitle": "Learn or edit",
+      "paneLearn": "Learn: the AI teacher takes you through the class. Ask anytime.",
+      "paneEdit": "Edit: change the pages directly.",
+      "paneChat": "Or just ask in the chat, like “make page 2 simpler”.",
+      "gotIt": "Got it"
+    },
+    "tour": {
+      "skip": "Skip",
+      "prev": "Back",
+      "next": "Next",
+      "done": "Type my own",
+      "count": "{{index}} / {{total}}",
+      "openGuide": "Take the sample class",
+      "welcome": {
+        "title": "Welcome to OpenMAIC",
+        "body": "Say what you want to learn, and OpenMAIC makes an interactive class with an AI teacher and classmates."
+      },
+      "start": {
+        "title": "Start here",
+        "body": "New chat starts a new class. Search (⌘K) finds classes, chats and materials."
+      },
+      "courses": {
+        "title": "The sample class",
+        "body": "This 5-minute class was made with OpenMAIC too. Open it to see where a class happens."
+      },
+      "library": {
+        "title": "Knowledge base",
+        "body": "Upload handouts and PDFs once, and reference them in any class."
+      },
+      "conversations": {
+        "title": "Chats",
+        "body": "Every class is made in a chat. To change a class, go back to its chat and ask."
+      },
+      "mode": {
+        "title": "Learn or edit",
+        "body": "Learn takes the class with the AI teacher; Edit changes it page by page."
+      },
+      "dock": {
+        "title": "The classroom",
+        "body": "Play and turn pages, ask the AI teacher anytime, and classmates join the discussion."
+      },
+      "chat": {
+        "title": "Change it by chatting",
+        "body": "Just say “make page 2 simpler” in the chat beside it, and the AI edits the class."
+      },
+      "account": {
+        "title": "Account and settings",
+        "body": "Profile, settings, language and theme are here, and so is this guide."
+      },
+      "try": {
+        "title": "Try a class now",
+        "body": "Type a topic, or pick an example to start right away.",
+        "attach": "Material: upload a handout to build the class from",
+        "mention": "Reference: @ a class or a knowledge base material",
+        "skill": "Skills: pick a teaching style, such as Deep Interactive"
+      },
+      "examples": {
+        "sky": {
+          "label": "Why is the sky blue?",
+          "prompt": "Why is the sky blue? Explain it with things I can see every day"
+        },
+        "interest": {
+          "label": "How compound interest works",
+          "prompt": "Explain how compound interest works, with everyday examples"
+        },
+        "teach": {
+          "label": "Teach: Pythagorean theorem, grade 8",
+          "prompt": "A class on the Pythagorean theorem for 8th graders, with a short quiz at the end"
+        }
+      },
+      "coursesNav": {
+        "title": "My courses",
+        "body": "Your finished classes live here. Click to take a look."
+      },
+      "openLook": "Open it",
+      "edit": {
+        "canvas": {
+          "title": "The page",
+          "body": "Click any text, image or shape on the page to change it; drag to move or resize."
+        },
+        "pages": {
+          "title": "Pages",
+          "body": "Open the page list here: add pages, drag to reorder, delete."
+        },
+        "bar": {
+          "title": "The control bar",
+          "body": "Add an action, voice the narration, turn and add pages, set the teacher and classmates; at the right, lasso elements for the AI to change."
+        },
+        "timeline": {
+          "title": "The action track",
+          "body": "Each card is one action: narration, spotlight, discussion. Drag to reorder, click to edit."
+        },
+        "dock": {
+          "title": "The dock",
+          "body": "Drag its top edge to resize it, or fold it away to give the page more room."
+        },
+        "learn": {
+          "title": "Preview",
+          "body": "Switch back to Learn to see the class as a student does."
+        },
+        "chat": {
+          "title": "Ask the AI instead",
+          "body": "Rather not do it by hand? Say it in the chat, like “add an exercise to page 2”."
+        }
+      },
+      "editDone": "Start editing"
+    },
+    "mobile": {
+      "openMenu": "Open navigation",
+      "closeMenu": "Close navigation"
+    }
   },
   "profile": {
     "title": "Profile",
@@ -2322,24 +2845,6 @@
     "speed": "Speed",
     "language": "Language"
   },
-  "proMode": {
-    "attach": "Attach material",
-    "mentionCourse": "Reference a classroom",
-    "loadSkill": "Load a skill",
-    "skillMenuTitle": "Choose a course-design skill",
-    "skillsLoading": "Loading skills…",
-    "noSkillsAvailable": "No skills available",
-    "userSkillsGroup": "My Skills",
-    "builtinSkillsGroup": "Built-in Skills",
-    "skillsLoadFailed": "Skills failed to load. Click to retry",
-    "retrySkills": "Retry",
-    "noSkillMatch": "No Skills match “{{query}}”",
-    "badgeAria": "Pro mode",
-    "badgeEnter": "Pro mode",
-    "badgeExit": "Back to classic",
-    "launchPlaceholder": "Describe the learning experience you want to create",
-    "launchSend": "Start build"
-  },
   "accessCode": {
     "title": "Enter Access Code",
     "placeholder": "Access code",
@@ -2355,5 +2860,1028 @@
         "materialExtraction": null
       }
     }
+  },
+  "classroomEnd": {
+    "close": "Back to the last page",
+    "learned": "{{count}} pages done",
+    "result": "{{correct}} / {{total}} correct",
+    "actions": {
+      "reviewWrong": "Review mistakes",
+      "doQuiz": "Take the quiz",
+      "restart": "Start over"
+    }
+  },
+  "sandbox": {
+    "errors": {
+      "learningManaged": "This workspace belongs to a learning project. Use the learning workspace controls.",
+      "sourcePath": "This file is outside the project source files.",
+      "sourceCount": "Learning projects support at most 256 source files.",
+      "sourceSize": "Project source content must not exceed 1 MiB.",
+      "commandSize": "The generated build or test command is too large to run in the sandbox.",
+      "teachingContextSize": "The teaching context is too large. Shorten PLAN.md or the review question and try again.",
+      "commandActive": "Stop running commands and collect their results before reading or saving a workspace snapshot.",
+      "terminalActive": "Close terminals before reading or saving a workspace snapshot.",
+      "environmentBusy": "Another operation is changing this environment. Retry after it finishes.",
+      "environmentChanged": "The learning environment changed. Refresh before continuing.",
+      "progressChanged": "Learning progress changed. Refresh and retry the operation.",
+      "workbenchAccessDenied": "This operation is unavailable at the current learning stage. Use the permitted project controls.",
+      "fileConflict": "The file changed or the destination already exists. Reload the workspace before retrying.",
+      "stopped": "Workspace was stopped. Retry the operation to start it again.",
+      "invalidRequest": "The request is invalid. Check the values and try again.",
+      "unsupported": "This operation is not supported by the configured sandbox provider.",
+      "environmentUnavailable": "The learning environment is not ready. Restore it before continuing.",
+      "unavailable": "The environment service is temporarily unavailable. Refresh its state and retry."
+    },
+    "settings": {
+      "title": "Sandbox",
+      "advanced": "Advanced: connection, desktop and limits",
+      "description": "Configure the shared execution environment for this OpenMAIC installation. Only the installation owner or a verified administrator can change it.",
+      "enabled": "Enable sandboxes and project workspace",
+      "enabledStatus": "Sandbox configured",
+      "disabledStatus": "Sandbox disabled or incomplete",
+      "settings": "Using saved settings",
+      "preview": "Web preview",
+      "checkpoint": "Project saving",
+      "configured": "Configured",
+      "notConfigured": "Not configured",
+      "dependencyHint": "Preview and file storage are deployment services. These indicators check configuration only, not network connectivity.",
+      "activeWarning": "Release or reconcile all environments before changing configuration. Outstanding environments",
+      "connectionId": "Connection ID",
+      "apiUrl": "API URL (HTTPS)",
+      "domain": "Runtime domain",
+      "template": "Code template ID",
+      "desktopTemplate": "Desktop template ID (optional)",
+      "keyStored": "Key configured — leave blank to keep it",
+      "keyMissing": "Enter the sandbox service API key",
+      "keyUnreadable": "The saved key cannot be decrypted. Enter it again before enabling.",
+      "keyHint": "Stored encrypted on the server, never returned to the browser. Changing the endpoint, domain or connection ID requires a new key.",
+      "lifetimeMs": "Lifetime (seconds)",
+      "maxActivePerOwner": "Per-owner concurrency",
+      "maxActive": "Installation concurrency",
+      "limitsHint": "These limits apply to this OpenMAIC installation. Other deployments and direct SDK calls are not included.",
+      "save": "Save configuration",
+      "saving": "Saving…",
+      "refresh": "Refresh configuration",
+      "retry": "Retry",
+      "loading": "Loading…",
+      "failed": "Unable to save sandbox configuration.",
+      "saved": "Configuration saved. New requests use it immediately; no sandbox was created. Open the project workspace to verify execution.",
+      "openWorkspace": "Open project workspace",
+      "deployment": "Using deployment configuration",
+      "locked": "Sandbox settings are locked by the deployment. Deployment values apply; saved web overrides are ignored.",
+      "reset": "Reset to deployment configuration"
+    },
+    "requestFailed": "Request failed.",
+    "loadFailed": "Unable to load workspace.",
+    "discardChanges": "Discard the unsaved editor changes?",
+    "savedReleased": "Project saved and environment released.",
+    "saved": "Project checkpoint saved.",
+    "workspace": "Project workspace",
+    "notRunning": "Not running",
+    "openProject": "Open / restore project",
+    "refresh": "Refresh",
+    "reconnect": "Reconnect",
+    "keepWorking": "Keep working",
+    "saveAdvice": "Save a project checkpoint before leaving. Environment expiry removes changes made after the last checkpoint. Stop commands and close the terminal before saving.",
+    "storageUnavailable": "Project saving is unavailable in this installation. Files in the running environment are temporary and will be lost when it expires or is released.",
+    "retryRestore": "Retry project restoration",
+    "files": "Files",
+    "noFiles": "No project files loaded.",
+    "filePath": "File path",
+    "fileEditor": "File editor",
+    "fileWritten": "File written to the running environment. Save a checkpoint to retain it after release.",
+    "writeFile": "Write file",
+    "saveCheckpoint": "Save checkpoint",
+    "saveRelease": "Save and release",
+    "noCheckpoint": "No checkpoint saved",
+    "run": "Run",
+    "shellCommand": "Shell command",
+    "runCommand": "Run command",
+    "stop": "Stop",
+    "truncated": " · output truncated",
+    "terminal": "Terminal",
+    "openTerminal": "Open terminal",
+    "closeShell": "Close shell",
+    "preview": "Application preview",
+    "previewUnavailable": "Application preview is unavailable in this installation.",
+    "port": "Application port",
+    "openPreview": "Open preview",
+    "newTab": "Open in new tab",
+    "closePreview": "Close preview access",
+    "previewAdvice": "If the embedded preview cannot authorize, use Open in new tab. Browser cookie settings can restrict embedded previews.",
+    "application": "Project application",
+    "connectAgent": "Connect an OpenMAIC agent session",
+    "agentAdvice": "Attach an existing session you own. Tools become available on its next turn. Access lasts one hour; shell access permits any action inside this environment.",
+    "agentSession": "Agent session ID",
+    "sessionId": "Session ID",
+    "allowWrites": "Allow file changes",
+    "allowCommands": "Allow commands",
+    "sessionConnected": "Session connected. Send its next message in OpenMAIC to use the project tools.",
+    "sessionRevoked": "Session sandbox access revoked. Commands already started must be stopped separately.",
+    "connectSession": "Connect session",
+    "revokeAccess": "Revoke access",
+    "deleteSaved": "Delete saved project",
+    "deleteAdvice": "Permanently remove the saved files for this project.",
+    "deleteConfirm": "Permanently delete this saved project?",
+    "deleteCheckpoint": "Delete checkpoint",
+    "releaseWithoutSave": "Release without saving",
+    "releaseAdvice": "Only the last saved checkpoint will survive. Unsaved environment files will be lost.",
+    "releaseConfirm": "Release this environment and discard changes since the last checkpoint?",
+    "release": "Release environment",
+    "connecting": "Connecting shell…",
+    "terminalConnectFailed": "Unable to connect terminal.",
+    "terminalBufferLimit": "Terminal stream exceeded its buffer limit.",
+    "terminalConnected": "Connected shell. Earlier output is not replayed.",
+    "terminalEnded": "Stream ended. Reconnect to the same shell.",
+    "terminalDisconnected": "Terminal disconnected.",
+    "inputUnconfirmed": "Terminal input was not confirmed. Reconnect and check the shell before repeating it.",
+    "inputFull": "Input queue is full. Reconnect before continuing.",
+    "sandboxRequestFailed": "Sandbox request failed.",
+    "terminalConnectionFailed": "Terminal connection failed.",
+    "terminalReconnect": "Terminal disconnected. Reconnect to continue.",
+    "lab": "Sandbox development lab",
+    "openWorkspace": "Open project workspace",
+    "labAdvice": "Paid, temporary environments. Release after use. Files are not retained after release or expiry.",
+    "labDescription": "Commands, a line-oriented PTY console, and desktop screenshots. For project checkpoints and application preview, open the project workspace.",
+    "createCode": "Create code environment",
+    "createDesktop": "Create desktop environment",
+    "refreshEnvironments": "Refresh environments",
+    "environment": "Environment",
+    "selectEnvironment": "Select an environment",
+    "reconcile": "Reconcile state",
+    "releaseFiles": "Release environment and files",
+    "workspaceFile": "Workspace file",
+    "absolutePath": "Absolute path",
+    "fileContents": "File contents",
+    "saveFile": "Save file",
+    "readFile": "Read file",
+    "command": "Command",
+    "cancelCommand": "Cancel command",
+    "pending": "pending",
+    "ptyConsole": "PTY line console",
+    "connectTerminal": "Connect / reconnect terminal",
+    "terminalInput": "Terminal input",
+    "sendLine": "Send line",
+    "desktop": "Desktop",
+    "screenshot": "Take screenshot",
+    "desktopImage": "Current sandbox desktop",
+    "renewed": "Environment renewed for {{minutes}} minutes.",
+    "checkpoint": "Checkpoint {{revision}} · {{time}}",
+    "readCommand": "Read {{id}}",
+    "exit": "exit {{code}}",
+    "states": {
+      "creating": "Creating",
+      "running": "Running",
+      "stopping": "Stopping",
+      "destroyed": "Released",
+      "error": "Error",
+      "paused": "Paused",
+      "starting": "Starting",
+      "exited": "Exited",
+      "unknown": "Unknown",
+      "closed": "Closed",
+      "failed": "Failed",
+      "cancelled": "Cancelled",
+      "missing": "Missing",
+      "destroying": "Releasing",
+      "timed_out": "Timed out"
+    },
+    "profiles": {
+      "code": "Code",
+      "desktop": "Desktop"
+    },
+    "inputBusy": "The workspace remained busy; this input was not sent. Reconnect the terminal before typing again."
+  },
+  "pblV3": {
+    "diagramUnavailable": "The diagram could not be displayed.",
+    "workspaceStatus": "Workbench status",
+    "statusDetails": {
+      "decisionIssue": "Problem submitting your decision",
+      "quizIssue": "Problem submitting your quiz",
+      "messageIssue": "Problem sending your message",
+      "retrySubmission": "Retry previous submission",
+      "operationFailed": "Action incomplete",
+      "environmentUnavailable": "Learning environment unavailable",
+      "environmentFailedDetail": "The editor is read-only. Your draft and progress are kept. If the environment has expired, we’ll try to restore the latest checkpoint.",
+      "checkpointFailed": "Latest changes not archived",
+      "checkpointRisk": "An idle environment may be released. You could lose changes made since the last archive.",
+      "retryCheckpoint": "Retry archive",
+      "archiveSkipped": "Archive skipped",
+      "workspaceRecovered": "Workspace restored",
+      "progressRolledBack": "Progress rolled back",
+      "liveUpdates": "Live updates",
+      "retryOperation": "Retry action",
+      "resendMessage": "Resend message"
+    },
+    "attentionNeeded": "Needs attention",
+    "exit": {
+      "artifactUnchanged": "This step's work has not been written yet. Ask the assistant to finish it, then try again.",
+      "planChanged": "PLAN.md no longer matches the plan you accepted. Restore the accepted plan before moving on to tests.",
+      "buildRequired": "The current files have not been built successfully. Build them before moving on to tests.",
+      "planEarlierChanged": "Keep the earlier accepted plan in PLAN.md unchanged and add this milestone's section after it.",
+      "testsStale": "The files changed after the last test run. Run the tests again on the current files before moving on."
+    },
+    "connectingUpdates": "Connecting live updates…",
+    "reconnectingUpdates": "Live updates interrupted. Reconnecting automatically; you can also refresh.",
+    "updatesUnavailable": "Live updates unavailable. Refresh to reconnect.",
+    "title": "Programming projects · Preview",
+    "refresh": "Refresh progress",
+    "cancel": "Cancel response",
+    "retry": "Retry the same request",
+    "loading": "Loading learning progress…",
+    "environmentUnavailable": "The project environment could not be prepared. Retry setup; learning records are kept, and an expired workspace can recover its latest checkpoint.",
+    "restoredCheckpoint": "The workspace was restored from the latest checkpoint. Changes made after that checkpoint are not included.",
+    "restartedWorkspace": "No checkpoint was available. The workspace was restarted with the project starter files.",
+    "restoredProgress": "Progress was returned to the first affected step. Review and test the restored files again.",
+    "environmentNotice": "Preparing or restoring the environment. The editor is read-only; existing drafts are kept. Type after recovery.",
+    "prepare": "Retry project setup",
+    "completed": "Project completed. Your learning progress is saved.",
+    "learning": "Learning conversation",
+    "thinking": "The teaching assistant is working…",
+    "message": "Your message",
+    "send": "Send",
+    "submitQuiz": "Submit answers",
+    "submitting": "Submitting…",
+    "submitted": "Submitted",
+    "resubmit": "Submit changes",
+    "quizPassed": "Quiz passed: {{score}}/{{total}} correct. You can continue.",
+    "quizRetry": "{{score}}/{{total}} correct. Review your answers and try again.",
+    "quizCorrect": "Last submission: correct",
+    "quizIncorrect": "Last submission: review this answer",
+    "quizReviewHint": "Review the concept behind this question and the conditions in your selected statement, then try again.",
+    "quizChanged": "Selection changed. Submit again to update feedback.",
+    "next": "Continue",
+    "files": "Project files",
+    "editor": "File contents",
+    "reloadFile": "Reload file",
+    "saveFile": "Save file",
+    "testResult": {
+      "lastRun": "Last run: {{result}}",
+      "changed": "Saved code has changed",
+      "versionUnavailable": "Saved code could not be verified",
+      "saveFirst": "Save or discard your file edits first.",
+      "sameVersion": "This version has a formal result. Save a code change to run the tests again.",
+      "retest": "Retest",
+      "requestRepair": "Ask the coding assistant to fix this",
+      "retryRepair": "Retry repair",
+      "repairStale": "This repair was already handled or the saved code changed. Check the current test status.",
+      "stale": "Files changed during the test run. Run tests again for the current version.",
+      "idle": "Ready to run tests",
+      "running": "Running tests…",
+      "collecting": "Confirming test results…",
+      "passed": "Tests passed",
+      "failed": "Tests did not pass",
+      "repairing": "Coding assistant is fixing the issue",
+      "error": "Evaluation could not complete",
+      "unavailable": "Test result needs attention",
+      "retryCollect": "Retry getting results",
+      "count": "{{passed}}/{{total}} passed",
+      "casePassed": "passed",
+      "reasons": {
+        "output": "Output did not satisfy the contract",
+        "execution": "Code could not execute successfully",
+        "timeout": "Check timed out",
+        "environment": "Test environment unavailable",
+        "not_run": "Not run because the build failed"
+      },
+      "hints": {
+        "changed": "Run the tests to check this saved version.",
+        "versionUnavailable": "The workspace must be available to check this version.",
+        "repairInterrupted": "The coding assistant stopped before finishing this repair. You can retry or edit the code yourself.",
+        "repairNotQueued": "The coding assistant has not started this repair. Ask it to fix the issue or edit the code yourself.",
+        "idle": "Run the tests to see the results here.",
+        "running": "The test runner is working. Results will be saved automatically; you do not need to send a message.",
+        "collecting": "Execution finished. The server is checking the file version and saving the result.",
+        "passed": "The result is saved. Choose “{{action}}” to continue.",
+        "failed": "Review the checks that failed. Run the tests again after the fix.",
+        "error": "No reliable verdict is available; this is not confirmed code failure. While the workspace is available, you can edit, ask the coding assistant for help or retry. Contact course or platform support if the problem persists.",
+        "unavailable": "Choose “{{retry}}” to retrieve the result of this run.",
+        "repairing": "The coding assistant is working on the failed test. Files are temporarily read-only. After the assistant replies, you can review the changes and run the tests again."
+      },
+      "compile": "Code could not compile; tests have not started.",
+      "diagnostics": {
+        "cannot_find_symbol": "Symbol not found",
+        "type_mismatch": "Incompatible types",
+        "invalid_method_call": "Method arguments do not match",
+        "missing_package": "Package not found",
+        "compile_error": "Compilation or syntax error"
+      }
+    },
+    "runTests": "Run tests",
+    "collect": "Collect test result",
+    "sampleNotice": "Open a prepared Java or Python project in the classroom. This Preview uses installed projects; project generation is not enabled.",
+    "openSample": "Open selected sample",
+    "checks": "Checks",
+    "roles": {
+      "mentor": "Mentor",
+      "discussion": "Discussion",
+      "planner": "Planner",
+      "coder": "Coder"
+    },
+    "pauseReply": "Pause reply",
+    "resumeReply": "Continue reply",
+    "retryResponse": "Retry response",
+    "run": {
+      "recoveryTitle": "This reply needs to resume",
+      "recoveryHint": "Your message and learning record have been kept.",
+      "retrying": "Retrying…",
+      "contextCapacity": "The current course material or message exceeds the selected model’s context capacity. Your records are saved. Ask the course maintainer to check the model configuration or material before retrying.",
+      "contextTurnCapacity": "Content accumulated in this turn exceeds the space available to the model. Send a short new message restating your current question or the help you need. Retrying this same response will not free space. Your progress and records are saved.",
+      "contextPreparation": "Conversation preparation failed temporarily. Your records are saved; you can retry this reply.",
+      "incomplete": "This turn ended without a reply. Please retry. Your message and progress are kept.",
+      "authentication": "The teaching model could not authenticate. Check the model configuration before retrying.",
+      "timeout": "The teaching response timed out. You can retry this turn.",
+      "unavailable": "The teaching response could not finish. Please retry shortly.",
+      "cancelled": "This teaching turn was cancelled. Retry it or send a new message.",
+      "reconnectOpening": "Reconnect to your partner",
+      "missingOpening": "The stage introduction was interrupted. Reconnect to continue from your saved work.",
+      "missing": "The teaching session is unavailable. Send a message to continue this step; your learning progress is preserved."
+    },
+    "learningPath": "Learning path",
+    "optional": "Optional",
+    "report": "Learning report",
+    "backLearning": "Return to learning",
+    "evidenceReportNotice": "This report uses saved learning records. Each entry refers to the version and result at that time; it does not certify the files currently in your workspace. Viewing it does not advance your progress.",
+    "requiredComplete": "Project learning completed.",
+    "inProgress": "Learning is still in progress.",
+    "reportEvidence": "Decisions, artifacts and results",
+    "reportConversations": "Learning conversations",
+    "conversationLimited": "Some activity is omitted from this view to keep it responsive. The complete records remain saved.",
+    "truncatedEvidence": "Selected learning records are shown here. Complete original records remain saved.",
+    "evidenceVersion": "Recorded version",
+    "learner": "Learner",
+    "build": "Build / check syntax",
+    "sampleSelect": "Choose a project",
+    "stageNames": {
+      "mentor_say": "Teaching and reflection",
+      "dialogue": "Decisions",
+      "plan": "Plan and review",
+      "code": "Implementation and review",
+      "tests": "Tests",
+      "quiz": "Quiz",
+      "course": "Course"
+    },
+    "evidenceKinds": {
+      "decision_recorded": "Decision",
+      "artifact_recorded": "Artifact",
+      "evaluation_recorded": "Test result",
+      "quiz_recorded": "Quiz attempt",
+      "milestone_completed": "Milestone completed",
+      "recap_completed": "Reflection completed",
+      "teaching_completed": "Teaching completed",
+      "artifact_review_completed": "Review completed",
+      "artifact": "Artifact snapshot",
+      "file-edit": "File edit",
+      "workspace-run": "Workspace run"
+    },
+    "overview": {
+      "startLearning": "Start project learning",
+      "title": "Project overview",
+      "expand": "Expand",
+      "collapse": "Collapse",
+      "projectGoal": "Project goal",
+      "finishedWork": "Your finished application",
+      "roadmap": "Project roadmap",
+      "goalAndResult": "Goal and result",
+      "goal": "Goal",
+      "result": "Result",
+      "eachStage": "In each stage",
+      "yourRole": "You make decisions and review; AI helps write the plan and code.",
+      "preview": "Try your application in the preview pane and check what you built.",
+      "advance": "When the button for the next step appears, you can move on whenever you’re ready.",
+      "startBlocked": {
+        "guide": "Finish or close the workspace guide to start learning.",
+        "connecting": "Connecting live updates before learning can start…",
+        "retrying": "Reconnecting live updates. Wait for the connection before starting.",
+        "unavailable": "Live updates are unavailable. Refresh to reconnect before starting.",
+        "pending": "An action is in progress. Wait for it to finish before starting.",
+        "busy": "The assistant is still replying. Wait for it to finish before starting.",
+        "environment": "Wait for the learning environment to be ready before starting. If preparation failed, retry above.",
+        "unsaved": "Project files have unsaved changes. Save them or discard the changes before starting.",
+        "preparing": "Preparing the workspace. Please wait before starting."
+      },
+      "readFull": "Read in full",
+      "milestoneCount": "Project milestones: {{count}}",
+      "firstDecision": "Once you start the project, your tutor will introduce the decisions ahead. You can write down your choices or talk them through with your tutor first.",
+      "singleFlow": "Project workflow",
+      "concepts": "Engineering concepts",
+      "deliverables": "Functional outcomes"
+    },
+    "journey": {
+      "currentMilestone": "Current milestone",
+      "milestoneGoal": "Goal:",
+      "milestoneResult": "Outcome:",
+      "acceptedResponse": "Thanks, we have what we need for this step.",
+      "completionHandoff": "This step is complete.",
+      "startConversation": "Your assistant will open this step when the learning environment is ready.",
+      "latest": "Go to the latest message",
+      "expand": "Expand project workspace",
+      "returnClassroom": "Return to classroom layout",
+      "fullscreenUnavailable": "Fullscreen is unavailable. You can continue in the classroom layout.",
+      "currentTask": "Current learning step",
+      "collectResult": "Collect the execution result before continuing.",
+      "ready": "This step is ready. The “{{action}}” button is now available.",
+      "followStep": "Follow the current step below. The assistant may need your answer or confirmation.",
+      "steps": {
+        "intro": "Project introduction",
+        "teaching": "Learn before deciding",
+        "dialogue": "Make your decisions",
+        "plan": "Understand and review the plan",
+        "code": "Understand and review the implementation",
+        "tests": "Test and repair",
+        "quiz": "Quiz",
+        "recap": "Reflect on your work",
+        "explore": "Explore your own idea",
+        "course": "Course",
+        "learnAndDecide": "Learn and decide",
+        "planImplementation": "Plan the implementation",
+        "implementAndTest": "Implement and test",
+        "recapAndQuiz": "Reflect and quiz"
+      },
+      "hints": {
+        "intro": "Discuss the project goal with your mentor, then confirm when you are ready.",
+        "teaching": "After the opening, choose “{{action}}” whenever you like, or keep asking questions.",
+        "dialogue": "Discuss alternatives if needed, choose your decisions below, then continue.",
+        "plan": "Read the current plan. If it looks right, choose “{{action}}”; that click accepts this version. To change it, tell the assistant or edit it yourself.",
+        "code": "Look over the current code. If it looks right, choose “{{action}}”; that click accepts this version. To change it, tell the assistant or edit it yourself.",
+        "tests": "Run and collect the tests. If they fail, discuss the feedback, repair the code and test again.",
+        "quiz": "Answer the quiz questions below. Read the feedback and retry any missed questions before continuing.",
+        "recap": "After the opening, choose “{{action}}” whenever you like, or keep asking questions.",
+        "explore": "Choose an extension. You can save, leave and return; exploration is optional.",
+        "course": "Return to the classroom for course learning.",
+        "learnAndDecide": "Ask about any concept or fill in your decision now. Submit it when ready, then move on to the plan.",
+        "planImplementation": "Your assistant drafts a plan based on your decisions. Once it’s ready, you can start implementing it right away or ask questions and make changes first.",
+        "implementAndTest": "Explore the implementation and run its tests. Ask the coder a question, make changes and test the current version again.",
+        "recapAndQuiz": "Review what you chose and built, then take the quiz."
+      },
+      "outcomes": "Your learning results",
+      "noTests": "No retained test result",
+      "noQuiz": "No retained quiz result",
+      "reflected": "Reflection recorded",
+      "recapDelivered": "Mentor recap delivered",
+      "recapDiscussed": "Participated in the recap discussion",
+      "notReflected": "Reflection not yet recorded",
+      "taskDetails": "Current task details",
+      "closeDetails": "Close task details",
+      "reviewDetails": "Review details",
+      "milestoneSteps": "Milestone learning steps",
+      "enterStep": "Continue to {{step}}",
+      "enterMilestone": "Enter next milestone",
+      "finishProject": "Finish project",
+      "planArtifact": "The plan is saved in PLAN.md in the IDE. Choosing “{{action}}” accepts the version saved there at that moment.",
+      "codeArtifact": "The code is the project files in the IDE. Choosing “{{action}}” accepts the version saved there at that moment.",
+      "planReference": "The plan you accepted is saved in PLAN.md in the IDE. It is read-only during coding; refer to it any time.",
+      "taskTitle": "Current task",
+      "confirmedDecisions": "Confirmed decisions",
+      "noDecisions": "No decisions required for this step.",
+      "approvedPlan": "Implementation plan",
+      "planOutput": "Plan output",
+      "codeOutput": "Implementation progress",
+      "savedVersion": "Version {{version}} · saved",
+      "advance": {
+        "plan": "Generate project plan",
+        "implementAndTest": "Implement the plan",
+        "recapAndQuiz": "Review and take the quiz"
+      },
+      "decisionForm": "Your decision"
+    },
+    "activity": {
+      "read": "Reading project files",
+      "write": "Updating project files",
+      "build": "Building the current implementation",
+      "collect": "Checking the build result",
+      "review": "Waiting for your review",
+      "complete": "Checking stage completion",
+      "running": "In progress",
+      "succeeded": "Done",
+      "failed": "Failed",
+      "interrupted": "Interrupted",
+      "readHint": "The assistant reads the allowed project files before explaining or changing them.",
+      "writeHint": "Files in the running environment were updated. A durable checkpoint is a separate save.",
+      "buildHint": "Building checks the current implementation. It is not the project assessment.",
+      "collectHint": "The result belongs to the source version that was built.",
+      "reviewHint": "Read the question in the conversation and respond in your own words.",
+      "completeHint": "The assistant signalled completion. Server checks and your Continue action still control progression."
+    },
+    "workbench": {
+      "unsaved": "Unsaved changes. Save or discard before switching files or running commands.",
+      "staleBuffer": "The environment or file changed. Your unsaved text is preserved; copy it before reloading.",
+      "discard": "Discard changes and reload",
+      "manageFiles": "Manage source files",
+      "newPath": "Project-relative file path",
+      "create": "Create file",
+      "rename": "Rename / move file",
+      "delete": "Delete file",
+      "confirmDelete": "Delete {{path}}? This cannot be undone without a saved checkpoint.",
+      "execution": "Run and preview",
+      "executionNotice": "Commands and terminals can modify project files. Stop them before review or formal tests. New execution is unavailable while awaiting teaching review.",
+      "command": "Project command",
+      "run": "Run command",
+      "openTerminal": "Open terminal",
+      "stop": "Stop commands and close terminals",
+      "commandStates": {
+        "starting": "Starting",
+        "running": "Running",
+        "exited": "Exited",
+        "cancelled": "Cancelled",
+        "timed_out": "Timed out",
+        "failed": "Execution failed",
+        "unknown": "Execution status unknown"
+      }
+    },
+    "ide": {
+      "recoveryConflict": "The file changed. Your draft is still here. Copy it, then reload the file and compare your changes.",
+      "copyDraft": "Copy draft",
+      "workspace": "Code workspace",
+      "resize": "Resize workspace and assistant",
+      "resizeFiles": "Resize file explorer",
+      "toggleFiles": "Toggle file explorer",
+      "openFiles": "Open files",
+      "closeFile": "Close {{path}}",
+      "discard": "Discard unsaved changes in {{path}}?",
+      "console": "Console",
+      "terminal": "Terminal",
+      "output": "Run & output",
+      "buildOutput": "Build output",
+      "hideConsole": "Hide console",
+      "connected": "Environment connected",
+      "disconnected": "Environment unavailable",
+      "messagePlaceholder": "Ask a question or explain your understanding…",
+      "sendHint": "Enter to send · Shift+Enter for a new line",
+      "theme": "Switch color theme",
+      "hideFiles": "Hide file tree",
+      "toggleWorkspace": "Toggle code workspace",
+      "toggleAssistant": "Toggle learning assistant",
+      "environmentDetails": "Environment details",
+      "saving": "Saving…",
+      "fileIssue": "File issue",
+      "readFailed": "File could not be read",
+      "draftConflict": "Draft conflict",
+      "readOnly": "Read-only",
+      "saved": "Saved",
+      "saveFailed": "Save failed · Retry",
+      "draftRetained": "Changes kept in this browser",
+      "retryRead": "Retry read"
+    },
+    "waitForReply": "Waiting for the reply to finish",
+    "inputBlocked": {
+      "pending": "Processing your action. Your draft is kept.",
+      "busy": "The assistant is replying. Stop the reply before sending another message.",
+      "environment": "The project environment is not ready. If setup failed, retry above; your draft is kept.",
+      "unsaved": "Project files have unsaved changes. Save them or discard the changes before sending; your message stays here.",
+      "opening": "The assistant has not opened this step yet. Retry the opening; your draft is kept."
+    },
+    "recoverEnvironment": "Restore learning environment",
+    "resumeOpening": "Continue the stage introduction",
+    "guideFromBeginning": "Guide me from the beginning",
+    "retryOpening": "Retry step opening",
+    "completion": {
+      "quizMilestone": "You got every answer right ({{score}}/{{total}})! You’ve finished the work for this milestone. Start the next one when you’re ready.",
+      "quizProject": "You got every answer right ({{score}}/{{total}})! Congratulations on finishing the project. Your report brings together what you built and the decisions you made.",
+      "title": "Congratulations, you finished the project!",
+      "description": "Revisit your decisions and what you built in your learning report.",
+      "openReport": "View learning report",
+      "stay": "Stay in the workbench"
+    },
+    "reportCopy": {
+      "waitFinal": "Wait for the final teaching response to finish before preparing the report.",
+      "generating": "Preparing your project report…",
+      "failed": "The analysis could not be generated. Your learning records are saved; you can retry.",
+      "retry": "Generate report / retry",
+      "analysis": "What your project records show",
+      "omitted": "Some records were shortened or omitted from this analysis. The saved evidence below remains available.",
+      "source": "Evidence",
+      "journey": "Your project journey",
+      "strength": "What went well",
+      "change": "How your approach changed",
+      "collaboration": "Working with AI",
+      "next": "A useful next step",
+      "facts": "Your project in numbers",
+      "countNotice": "These describe the recorded process; more is not a better score.",
+      "learnerTurns": "Your messages",
+      "assistantTurns": "AI reply turns",
+      "decisions": "Decisions made",
+      "decisionChanges": "Decisions reconsidered",
+      "testRuns": "Test runs",
+      "quizAttempts": "Quiz attempts",
+      "fileEdits": "Recorded file edits",
+      "interruptedRuns": "Interrupted or failed assistant runs",
+      "completed": "Project completed. You can open your learning report.",
+      "subtitle": "A record of what you built, the choices you made, and the evidence behind your progress.",
+      "completedMilestones": "Milestones completed",
+      "completedSteps": "Steps completed",
+      "concepts": "Concepts practiced",
+      "projectResults": "What you built",
+      "workflow": "How you worked",
+      "decisionQuestion": "Decision question",
+      "decisionChoice": "Your decision",
+      "decisionReason": "Your rationale",
+      "viewWorkbench": "View read-only workbench",
+      "completedTitle": "Project completed",
+      "completionHint": "Your work is saved. Explore your learning report or revisit the workbench.",
+      "close": "Close report",
+      "finalizing": "Saving the final response. Your report will be available shortly.",
+      "skillLabels": {
+        "decisions": "Making engineering decisions",
+        "planReview": "Reviewing a plan",
+        "codeReview": "Reviewing implementation",
+        "verification": "Verifying behavior with tests",
+        "reflection": "Reflecting from evidence"
+      },
+      "congratulations": "You did it — project complete!",
+      "celebrationSubtitle": "You turned an idea into something that works. Take a moment to see how far you have come.",
+      "shareTitle": "A moment worth sharing",
+      "shareHint": "Save your achievements and highlights as a card to share your progress.",
+      "recordsTitle": "View learning records",
+      "recordsHint": "Explore saved decisions, work and conversations, or follow an analysis reference directly."
+    },
+    "draftStorageUnavailable": "Browser draft storage is unavailable. This page keeps your text; save files to the workspace and copy unsent text before leaving the page.",
+    "pendingActions": {
+      "repair": "Requesting a repair…",
+      "open": "Opening project…",
+      "prepare": "Preparing environment…",
+      "begin": "Opening this step…",
+      "chat": "Sending message…",
+      "next": "Entering the next step…",
+      "finish": "Finishing the project…",
+      "decide": "Submitting decision…",
+      "quiz": "Submitting quiz…",
+      "evaluate": "Starting tests…",
+      "collect": "Collecting results…",
+      "compile": "Starting build…",
+      "retry": "Retrying response…",
+      "cancel": "Cancelling response…",
+      "refresh": "Refreshing progress…",
+      "read": "Reading file…",
+      "create": "Creating file…",
+      "rename": "Renaming file…",
+      "delete": "Deleting file…",
+      "run": "Starting command…",
+      "terminal": "Connecting terminal…",
+      "stop": "Stopping execution…",
+      "working": "Processing…"
+    },
+    "editAccess": {
+      "completed": "The project is complete. Files are read-only to preserve the final work.",
+      "paused": "Learning is paused. Resume before editing.",
+      "stopped": "Learning has stopped. Files are read-only.",
+      "testing": "Tests are running or results are being collected. Files are read-only to keep the tested version consistent.",
+      "building": "A build is running or awaiting collection. Edit after its result is collected.",
+      "agent": "The assistant is working. Editing resumes when it finishes to avoid concurrent changes.",
+      "teaching": "This is the teaching step. File editing opens during planning and coding.",
+      "discussion": "This step is for discussing decisions. File editing opens during planning and coding.",
+      "quiz": "Project files are read-only during the quiz.",
+      "recap": "This is the reflection step. Project files are read-only.",
+      "assessment": "This is the test step. Files are read-only until a failure opens repair.",
+      "stage": "Project files are read-only in this step.",
+      "planOnly": "Planning allows edits to PLAN.md only. Source files are read-only.",
+      "planLocked": "PLAN.md is approved and read-only during coding.",
+      "planEditable": "You can edit PLAN.md. Changes are saved automatically.",
+      "codeEditable": "You can edit source files. Changes are saved automatically.",
+      "stale": "The environment or file changed. Your draft is kept; copy it or reload before editing.",
+      "environment": "The project environment is not ready. Your draft is kept.",
+      "operation": "A workspace operation is being processed. Edit after it settles.",
+      "request": "A learning operation is being processed. Editing resumes after the response.",
+      "loading": "Synchronizing this file and its permissions. Please wait."
+    },
+    "toolDetails": {
+      "inspectApplication": "Check app status",
+      "setResponseLanguage": "Set reply language",
+      "askLearner": "Ask you a question",
+      "readOpening": "Review opening discussion",
+      "input": "Input",
+      "progress": "Progress",
+      "output": "Output",
+      "display": "Display",
+      "stopped": "Stopped"
+    },
+    "environmentReleasing": "The environment is being released. The editor is read-only. Wait, then click the workbench or use the restore button. Existing browser drafts are kept.",
+    "environmentSleeping": "The environment is inactive and the editor is read-only. Click in the workbench to restore automatically, or use Restore project files. Existing browser drafts are kept; type after recovery.",
+    "recoverWorkspace": "Restore project files",
+    "checkpointUnavailable": "Your latest work could not be archived. Retry to save it. If left idle, this environment may be released and unarchived edits lost.",
+    "checkpointSkipped": "Archiving failed persistently. Recovery may lose changes newer than the saved checkpoint.",
+    "lastDurableCheckpoint": "Latest restorable archive: {{time}}",
+    "noDurableCheckpoint": "No checkpoint was available; project files restart from the initial version.",
+    "checkpointReasons": {
+      "source-limit": "The project exceeds the file or size limit.",
+      "archive-limit": "The project exceeds the file or size limit.",
+      "unsupported-files": "Some project files cannot be archived.",
+      "workspace-permission": "Project files are not readable.",
+      "workspace-full": "The workspace disk is full.",
+      "storage-quota": "Checkpoint storage quota is full.",
+      "storage-config": "Check storage configuration and permissions.",
+      "storage-permission": "Check storage configuration and permissions.",
+      "timeout": "The storage or workspace service is unavailable or timed out.",
+      "unavailable": "The storage or workspace service is unavailable or timed out.",
+      "workspace-changed": "Files changed during archiving.",
+      "execution-unsettled": "The task could not be confirmed stopped."
+    },
+    "history": {
+      "title": "Conversation history",
+      "description": "Saved messages at the time you open this view. Earlier records load on demand.",
+      "older": "Load earlier records",
+      "failed": "Could not load history. Please retry.",
+      "empty": "No saved messages in this page."
+    },
+    "decisionResponse": "Decision",
+    "decisionRationale": "Why did you choose this?",
+    "decisionRationaleInput": "Reason",
+    "submitDecision": "Submit decision",
+    "taskStatus": {
+      "decisionsDone": "Decisions submitted",
+      "decisionProgress": "{{done}}/{{total}} decisions submitted",
+      "quizDone": "Quiz complete",
+      "quizRevise": "Revise quiz answers"
+    },
+    "decisionSaved": "Response saved",
+    "decisionUnsaved": "Unsaved changes",
+    "decisionTooLong": "Responses and reasons can contain up to {max} characters each and must fit the combined encoded size limit. Shorten the text to submit.",
+    "decisionInvalidText": "The response or reason contains unsupported characters. Replace them before submitting.",
+    "application": {
+      "yourChoice": "Your approach",
+      "updating": "Updating preview…",
+      "open": "Open application",
+      "restart": "Restart application",
+      "newTab": "Open temporary preview in a new tab",
+      "unsaved": "Previewing the last saved code.",
+      "assessing": "Testing is using the application environment. Preview will resume when it is free.",
+      "workspaceBusy": "The workspace is in use. Preview will resume when it is free.",
+      "wait": "Waiting for the application environment to become available.",
+      "notice": "Runs saved code. The open preview refreshes when work finishes.",
+      "changed": "The displayed work is from an earlier saved version.",
+      "expired": "Application access expired. Reopen to renew it.",
+      "reopen": "Reopen application",
+      "starting": "Starting your application…",
+      "failed": "The application exited. Read the output or ask your current assistant for help.",
+      "unavailable": "The application is not responding yet. Reopen, or share the error with your assistant.",
+      "restore": "Restore application environment",
+      "restoreNotice": "Your saved source and report remain available. Restore the environment to run your application again; completed source stays read-only.",
+      "collapse": "Collapse application",
+      "help": "Application help",
+      "ready": "Run the application to try your saved code."
+    },
+    "share": {
+      "open": "Create sharing image",
+      "title": "Share your achievement",
+      "description": "Your learning highlights, ready to save as an image.",
+      "theme": "Image appearance",
+      "light": "Light",
+      "dark": "Dark",
+      "preview": "Your OpenMAIC achievement image",
+      "save": "Save image",
+      "saveHint": "On mobile, you can also press and hold the image to see available saving options.",
+      "imageFailed": "The image could not be prepared. Please retry.",
+      "rendering": "Preparing image…",
+      "achievement": "My project achievement",
+      "invite": "Your turn. Try Vibe Coding!",
+      "tagline": "Start with a small project. Practice coding with AI.",
+      "testsPassed": "Behavior tests passed",
+      "decisionsLabel": "Decisions made",
+      "quizLabel": "Quiz",
+      "conceptsLabel": "Unlocked concepts",
+      "workshop": "Vibe Coding Workshop",
+      "entryLabel": "Vibe Coding Workshop introductory course"
+    },
+    "onboarding": {
+      "replay": "Workspace guide",
+      "counter": "Workspace guide {{current}}/{{total}}",
+      "previous": "Previous",
+      "next": "Got it, next",
+      "finish": "Got it, start exploring",
+      "waiting": "The workspace guide is available when the learning environment is ready.",
+      "loading": "Loading your workspace",
+      "loadingDetail": "Connecting the learning environment and preparing project files. Please wait.",
+      "loadingSlowDetail": "Preparation is taking longer. You can return to the project introduction while setup already in progress continues in the background.",
+      "loadingReturn": "Back to project introduction",
+      "steps": {
+        "progress": {
+          "title": "Check progress and the current task",
+          "body": "Click these progress numbers to see the steps in this milestone; the M button in the toolbar shows all project milestones. The task bar beneath the assistant tells you what to do now. When a choice or answer is needed, a Current task control appears."
+        },
+        "discussion": {
+          "title": "Read and talk in the assistant panel",
+          "body": "The assistant panel shows explanations, questions and feedback from the current assistant. Read its message first. When an input box appears, ask a question or share your thoughts. Enter sends; Shift+Enter adds a line."
+        },
+        "code": {
+          "title": "Browse plans and code",
+          "body": "Use the file tree and tabs to read project files, or follow file links from the assistant. When editing is allowed, changes save automatically; check the save status. Toolbar panel icons change which regions are shown; drag dividers to resize them."
+        },
+        "application": {
+          "title": "Try your application",
+          "body": "The preview opens automatically. Try the implemented features and discuss what you observe. Use Open application in the toolbar to collapse or reopen the preview."
+        },
+        "replay": {
+          "title": "Replay the guide here",
+          "body": "Use Workspace guide in the toolbar to revisit these controls. Choose Got it, start exploring to read the assistant’s message and use the workspace."
+        }
+      },
+      "close": "Close guide"
+    },
+    "resetProgress": "Reset progress",
+    "resetProgressConfirm": "Resetting takes this project back to before you started: the conversation, step progress, whiteboard and your code changes all start over. Reset now?",
+    "personas": {
+      "mentor": "Mo",
+      "discussion": "Quinn",
+      "planner": "Ray",
+      "coder": "Cody"
+    },
+    "compactActivity": {
+      "openingFailed": "The stage introduction hasn’t started",
+      "retryingSpeech": "Retrying narration",
+      "preparing": "Preparing reply",
+      "thinking": "Thinking",
+      "replying": "Replying",
+      "processing": "Working on task",
+      "speaking": "Reading aloud",
+      "paused": "Lesson paused",
+      "timeline": "Lesson in progress",
+      "repairing": "Repairing",
+      "failed": "Test failed",
+      "interrupted": "Reply interrupted",
+      "planReady": "Plan ready"
+    },
+    "assistant": {
+      "retryingSpeech": "Retrying narration",
+      "openLetter": "Open letter",
+      "avatarHint": "Select the avatar to open chat. Dock it from the top right.",
+      "open": "Open the conversation with {{name}}",
+      "dock": "Dock to sidebar",
+      "float": "Float window",
+      "pause": "Pause lesson playback",
+      "resume": "Resume lesson playback",
+      "narrationFailed": "Narration interrupted",
+      "retryNarration": "Retry narration",
+      "repairing": "The coding assistant is fixing the code",
+      "replying": "{{name}} is replying",
+      "planReady": "Implementation plan saved",
+      "overview": "View project overview",
+      "preparing": "{{name}} is preparing a response",
+      "thinking": "{{name}} is thinking",
+      "processing": "{{name}} is working on the task",
+      "speaking": "{{name}} is reading aloud",
+      "paused": "Narration paused",
+      "ask": "Ask"
+    },
+    "board": {
+      "previous": "Previous board",
+      "next": "Next board",
+      "current": "Now",
+      "ops": {
+        "text": "Text",
+        "table": "Table",
+        "code": "Code",
+        "shape": "Shape",
+        "line": "Line",
+        "latex": "Formula",
+        "chart": "Chart",
+        "edit": "Code edit",
+        "delete": "Erase",
+        "clear": "Clear",
+        "read": "Read",
+        "point": "pointed at code",
+        "open": "open",
+        "close": "close"
+      },
+      "speed": "Speed {{speed}}x, click to change",
+      "collapse": "Minimise",
+      "dock": "Open full conversation",
+      "float": "Shrink to companion"
+    },
+    "tour": {
+      "done": "Let's go",
+      "compactIntro": {
+        "title": "Meet your companion",
+        "body": "Select the avatar to open the conversation. To keep it beside your project, use the dock button at the top right of the window."
+      },
+      "compactAudio": {
+        "title": "Narration audio",
+        "body": "Hover over the avatar to adjust the volume and playback speed. On a touchscreen, tap the sound settings."
+      },
+      "compactCompanion": {
+        "title": "Your partner and task",
+        "body": "The toolbar beside the avatar shows your partner’s status. Select the avatar to open the conversation, then dock it from the top right. After the opening reply, select the decision shortcut to open Current task. When available, Run tests appears in the toolbar. The next-step action appears below the avatar, beside the question field."
+      },
+      "compactProgress": {
+        "title": "The ring is your progress",
+        "body": "Each arc around the avatar represents a stage. Hover over an arc, or tap it on a touchscreen, to see its name."
+      },
+      "compactControls": {
+        "title": "Listening and asking",
+        "body": "Hover over the avatar, or tap sound settings on a touchscreen, to adjust volume and speed. Pause or resume narration at the bottom right of the avatar. To stop a reply in progress, use the square button in the question field below. If you only see Ask, open it first."
+      },
+      "assistantPane": {
+        "title": "Floating and docked chat",
+        "body": "Read earlier messages here. The header lets you dock, float, or collapse the chat back to the avatar. Pause in the header pauses narration only. To stop a reply while your partner is writing, use the square button in the message field."
+      },
+      "collapseAssistant": {
+        "title": "Return to your work",
+        "body": "Collapse the conversation. Select the avatar whenever you want to return."
+      },
+      "overviewAfterGuide": {
+        "title": "See your project overview",
+        "body": "Open the envelope if you see one. If the overview is already open, you can read it right away. When you understand the goal, select Start project learning."
+      },
+      "welcome": {
+        "title": "Welcome to your project workbench",
+        "body": "In this lesson you build something real with your own hands. Take half a minute to meet what is here, then it is you and your companion."
+      },
+      "preview": {
+        "title": "This is your work, and it runs",
+        "body": "Not a screenshot: the program is live. Click around or send it a line whenever you like, to see what it can do now and what is still missing."
+      },
+      "companion": {
+        "title": "The companion who works with you",
+        "body": "A companion is with you at every step. What it says appears here one sentence at a time, and is read aloud. Click the bubble to pause while it speaks; click its avatar to see the whole conversation."
+      },
+      "progress": {
+        "title": "The ring is your progress",
+        "body": "The ring around the face has one segment per stage. Hover a segment to see what that step is; click it to open the current task."
+      },
+      "controls": {
+        "title": "The buttons beside it",
+        "body": "Move the pointer over the avatar and two buttons open beside it: change the reading speed, or turn the voice off. When it is your turn, an input appears under the bubble where you can type, or tap the mic to speak."
+      },
+      "layout": {
+        "title": "The whiteboard and code show up by themselves",
+        "body": "When something needs drawing the whiteboard appears; when it is about your code the file opens. These three buttons open and close them yourself, or dock the conversation on the right."
+      },
+      "start": {
+        "title": "Start when you are ready",
+        "body": "Press Start learning and your companion will first show you what this lesson builds. Ask anything; it is in no hurry."
+      },
+      "conversationPane": {
+        "title": "Your conversation",
+        "body": "Read your companion’s explanations, questions, and feedback here. Scroll back to see earlier messages."
+      },
+      "learningPath": {
+        "title": "Your learning path",
+        "body": "This shows your current milestone and step. Open it to see the project’s learning path."
+      },
+      "reply": {
+        "title": "Reply to your companion",
+        "body": "When it is your turn, type and send your reply here."
+      },
+      "collapsePane": {
+        "title": "Switch back to the avatar",
+        "body": "Collapse this panel to return to the avatar and its bubble. The controls beside the avatar let you change the reading speed or mute the voice."
+      },
+      "replay": {
+        "title": "Revisit the guide",
+        "body": "Open the workspace guide here whenever you want to see these steps again."
+      },
+      "greeting": "Hi, I am {{name}}, and I will work through this lesson with you. Press start below when you are ready, and I will first show you what we are building."
+    },
+    "cast": {
+      "title": "The companions on this project",
+      "hint": "All four are waiting for you at the workbench.",
+      "returningMentor": {
+        "part": "Discussion and reflection",
+        "line": "We’ll talk through the problem and your options first. When your project is ready, we’ll look back at what you chose and how it worked.",
+        "hint": "The three of us will meet you at the workbench."
+      },
+      "discussion": {
+        "part": "Explaining and deciding",
+        "line": "I start with you: we look at the problem until it is clear, then decide what to do."
+      },
+      "planner": {
+        "part": "Planning",
+        "line": "Once the direction is set, I turn it into a step-by-step plan for you to look over."
+      },
+      "coder": {
+        "part": "Build and test",
+        "line": "I’ll implement your plan and help you test and fix the code."
+      },
+      "mentor": {
+        "part": "Review and quiz",
+        "line": "We’ll look back at your work and check what you learned with a short quiz."
+      }
+    }
+  },
+  "mobileClassroom": {
+    "soundSettings": "Sound settings",
+    "playSound": "Play sound",
+    "materials": "Materials",
+    "classroom": "Class",
+    "directory": "Contents",
+    "lecture": "Notes",
+    "volume": "Volume",
+    "mute": "Mute",
+    "roundtable": "Participants",
+    "captions": "Captions",
+    "controls": "Playback controls",
+    "send": "Send",
+    "join": "Join",
+    "skip": "Skip",
+    "play": "Play",
+    "pause": "Pause",
+    "pblDesktop": "Preview is not available on phones. Open this project on a computer to try it.",
+    "chat": "Chat",
+    "askTeacher": "Ask the teacher…",
+    "viewInNotes": "View in notes",
+    "viewInChat": "View in chat",
+    "fullSpeech": "Full message",
+    "me": "Me",
+    "listening": "Listening",
+    "whiteboardTitle": "Classroom whiteboard"
   }
 }

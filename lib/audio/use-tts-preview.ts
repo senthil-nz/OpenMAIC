@@ -1,11 +1,8 @@
 'use client';
 
 import { useState, useRef, useCallback, useEffect } from 'react';
-import {
-  ensureVoicesLoaded,
-  isBrowserTTSAbortError,
-  playBrowserTTSPreview,
-} from '@/lib/audio/browser-tts-preview';
+import { useI18n } from '@/lib/hooks/use-i18n';
+import { isBrowserTTSAbortError, playBrowserTTSPreview } from '@/lib/audio/browser-tts-preview';
 
 export interface TTSPreviewOptions {
   text: string;
@@ -30,11 +27,13 @@ export interface TTSPreviewOptions {
  * Shared hook for TTS preview playback (browser-native and API-based).
  *
  * - `previewing`: true while a preview is active (including audio playback)
+ * - `previewingVoiceId`: the voice being generated or played
  * - `startPreview(opts)`: start a preview; rejects with non-abort errors
  * - `stopPreview()`: cancel any active preview and reset state
  */
 export function useTTSPreview() {
-  const [previewing, setPreviewing] = useState(false);
+  const { locale } = useI18n();
+  const [previewingVoiceId, setPreviewingVoiceId] = useState<string | null>(null);
   const cancelRef = useRef<(() => void) | null>(null);
   const requestIdRef = useRef(0);
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -58,7 +57,7 @@ export function useTTSPreview() {
   /** Cancel any active preview and reset the previewing flag. */
   const stopPreview = useCallback(() => {
     cleanup();
-    setPreviewing(false);
+    setPreviewingVoiceId(null);
   }, [cleanup]);
 
   // Cleanup on unmount (skip state update to avoid React warnings).
@@ -74,28 +73,21 @@ export function useTTSPreview() {
       const requestId = ++requestIdRef.current;
       const isStale = () => requestIdRef.current !== requestId;
 
-      setPreviewing(true);
+      setPreviewingVoiceId(options.voice);
       try {
         if (options.providerId === 'browser-native-tts') {
-          if (typeof window === 'undefined' || !window.speechSynthesis) {
-            throw new Error('Browser does not support Speech Synthesis API');
-          }
-          const voices = await ensureVoicesLoaded();
-          if (isStale()) return;
-          if (voices.length === 0) {
-            throw new Error('No browser TTS voices available');
-          }
+          // Rejects when speech is unsupported or no voices load.
           const controller = playBrowserTTSPreview({
             text: options.text,
             voice: options.voice,
             rate: options.speed,
-            voices,
+            locale,
           });
           cancelRef.current = controller.cancel;
           await controller.promise;
           if (!isStale()) {
             cancelRef.current = null;
-            setPreviewing(false);
+            setPreviewingVoiceId(null);
           }
           return;
         }
@@ -124,7 +116,11 @@ export function useTTSPreview() {
         if (isStale()) return;
 
         if (!res.ok || !data.base64) {
-          throw new Error(data.error || 'TTS preview failed');
+          const error = new Error(data.error || 'TTS preview failed') as Error & {
+            errorCode?: string;
+          };
+          if (typeof data.errorCode === 'string') error.errorCode = data.errorCode;
+          throw error;
         }
 
         // Decode base64 → Blob → Object URL
@@ -142,28 +138,28 @@ export function useTTSPreview() {
         audio.onended = () => {
           if (!isStale()) {
             audioRef.current = null;
-            setPreviewing(false);
+            setPreviewingVoiceId(null);
           }
         };
         audio.onerror = () => {
           if (!isStale()) {
             audioRef.current = null;
-            setPreviewing(false);
+            setPreviewingVoiceId(null);
           }
         };
         await audio.play();
       } catch (error) {
         if (!isStale()) {
           cancelRef.current = null;
-          setPreviewing(false);
+          setPreviewingVoiceId(null);
         }
         if (!isBrowserTTSAbortError(error)) {
           throw error;
         }
       }
     },
-    [cleanup],
+    [cleanup, locale],
   );
 
-  return { previewing, startPreview, stopPreview };
+  return { previewing: previewingVoiceId !== null, previewingVoiceId, startPreview, stopPreview };
 }

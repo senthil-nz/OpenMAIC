@@ -44,6 +44,7 @@ const blankFold: WorkbenchFold = {
   pages: {},
   chat: [],
   libraryRevision: 0,
+  materialLibraryRevision: 0,
   stageLinkStageIds: [],
   touchedStageIds: [],
   runCourseStageIds: [],
@@ -57,6 +58,7 @@ const blankFold: WorkbenchFold = {
   waitingKey: null,
   waitingArmed: false,
   stageId: null,
+  contextBlocked: false,
 };
 
 function event(id: number, type: string, data: unknown): WorkbenchEvent {

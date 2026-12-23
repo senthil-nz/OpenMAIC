@@ -29,6 +29,7 @@ nothing.
 | `action.ts`   | The playback verb set: `Action` and all variants (spotlight, laser, speech, the `Wb*` whiteboard family, `play_video`, `discussion`, and the `widget_*` interaction actions), `ActionType`, the frozen `ACTION_TYPES` set + `isActionType` guard, the `FIRE_AND_FORGET_ACTIONS` / `SLIDE_ONLY_ACTIONS` / `SYNC_ACTIONS` category lists, plus the `PercentageGeometry` overlay type. |
 | `guards.ts`   | Pure discriminant type-guards (`isTextElement`, …) and `PPT_ELEMENT_TYPES`. |
 | `validate.ts` | Pure, zero-dep structural validators — `validateStage` / `validateScene` / `validateAction` returning an error-collecting `ValidationResult`. |
+| `edit-rules.ts` | Shared limits for values an edit writes: per-type minimum resize sizes (`ELEMENT_MIN_SIZE`, `elementMinSize`), style and image filter ranges, `AUTOMATED_EDIT_LIMITS` for agents and scripts, `elementEditRanges` (the fields a type has, with their ranges), `checkEditRange` / `describeEditRange`, `autoSizedDimension`, and the angle normalizers `normalizeRotation` / `normalizeGradientRotation` / `normalizeHueRotation`. Validity rules for stored documents live in the schema annotations in `slides.ts`. |
 | `normalize.ts` | Pure, zero-dep defaulters — `normalizeElement` / `normalizeSlide` / `normalizeScene` / `normalizeStage` and the canonical `ELEMENT_DEFAULTS`. Fills required-field defaults, derives geometry, fails loud on malformed input; the repair counterpart to `validate*`. `normalizeSlideWith({ onInvalid: 'drop', onDropped })` builds a map-safe `normalizeSlide` variant so producers normalizing wild-world input (imported decks, model output) can degrade per element instead of failing the document; `normalizeSlide` itself stays unary (`slides.map(normalizeSlide)` keeps working). |
 | `asset-manifest.ts` | Pure document asset enumeration: `enumerateAssetManifest`, `AssetManifest`, entry kinds and optional caller-supplied metadata enrichment. |
 | `slide-media-slots.ts` | Canonical read-only role descriptors for every media-bearing slide slot. |
@@ -133,6 +134,12 @@ third zero-dependency `normalize*` family repairs a document to satisfy them:
    (a line's `start` / `end`, a shape's `viewBox` / `path`), and **fail loud** on
    a present-but-wrong-typed field — returning a fully-defaulted document that
    then satisfies the validators. Pure and non-mutating; idempotent.
+
+   Tables must contain an array of cell arrays, object cells whose non-null text
+   is a string, and finite numeric column widths. Malformed table structure
+   throws rather than guessing row layout; producers can use the existing
+   `normalizeSlideWith({ onInvalid: 'drop', onDropped })` policy to omit and
+   report the invalid element while retaining the rest of the slide.
 
    The *static* defaults (`ELEMENT_DEFAULTS`) are the single source of truth and
    also ride out on the JSON Schema as `@default` annotations (so non-TS
@@ -365,3 +372,35 @@ pnpm --filter @openmaic/dsl test
 MIT, matching the rest of the family (`@openmaic/dsl`, `@openmaic/importer`,
 `@openmaic/renderer`) and the OpenMAIC root, so the license policy is uniform
 across the SDK.
+
+### Current course issues
+
+`collectCourseIssues({ scenes }, context?)` is a pure, read-only inspection of the
+current course. It reports `speech-without-audio`, `media-not-generated`,
+`dangling-cue`, and the existing empty-action/speech/discussion and unbound-cue
+lint. Each issue has a stable, opaque `id` derived from its kind and document
+target (scene, action/element, and containing slide for media). IDs survive text
+edits and reordering; fixing the cause removes the issue when recomputed. No
+issue list is persisted. Phase 1 reports these document-derived issues as warnings:
+a placeholder alone cannot tell whether generation is still pending or failed.
+Structural `validateScene` validation remains separate.
+
+A valid speech `audioId` or non-invalidated legacy `audioUrl` counts as audio.
+Pass `context.narrationEnabled: false` when the workspace cannot generate server
+narration (TTS off, unassigned or browser-native); only `speech-without-audio` is
+omitted, and other content lint remains visible. With no context, the collector
+inspects missing narration by default.
+
+The browser can provide `context.hasLegacyAudio(scene, action)` using its legacy
+cache resolver and ownership checks. For eligible legacy actions (nonempty ID,
+no current audio reference, audio not invalidated), unknown browser evidence
+adds the structured `evidence: 'local-audio-unchecked'` discriminator. Consumers
+can localize it; it is not a user-facing English message. Confirmed missing or
+ineligible legacy audio carries no such evidence. These checks inspect
+references, not asset availability or provider health.
+
+Phase 1 of RFC #1899 deliberately adds no persisted silence marker: current
+course documents cannot distinguish deliberately silent speech from missing
+narration. When server narration is enabled, such speech remains a warning
+pending the RFC decision. Runtime failures, run-derived reasons, the issues list
+and agent repair entry point are later phases.

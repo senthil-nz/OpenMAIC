@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
+  routerPush: vi.fn(),
   sendMessage: vi.fn(),
   whiteboardOpen: false,
   runtimeProjection: null as {
@@ -14,12 +15,12 @@ const mocks = vi.hoisted(() => ({
   } | null,
   roundtableProps: undefined as Record<string, unknown> | undefined,
   canvasProps: undefined as Record<string, unknown> | undefined,
-  piEnabled: true,
   coursewareReferenceEnabled: true,
   topicActive: false,
   engineMode: 'idle' as 'idle' | 'playing' | 'paused',
   engineOptions: undefined as
     | {
+        beforeSpeech?: () => void;
         onModeChange?: (mode: 'idle' | 'playing' | 'paused') => void;
         onProgress?: (snapshot: { actionIndex: number; sceneId: string }) => void;
         onUserInterrupt?: (text: string) => void;
@@ -29,9 +30,20 @@ const mocks = vi.hoisted(() => ({
   startLecture: vi.fn(),
   endSession: vi.fn(),
   engineStop: vi.fn(),
+  enginePause: vi.fn(),
+  sendFrameMessage: vi.fn(),
+  hiddenFrameMessage: vi.fn(),
   engineStart: vi.fn(),
   engineContinuePlayback: vi.fn(),
   handleUserInterrupt: vi.fn(),
+  ttsCleanup: vi.fn(),
+  prime: vi.fn(),
+  endActiveSession: vi.fn(),
+  chatAreaProps: undefined as Record<string, unknown> | undefined,
+}));
+
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({ push: mocks.routerPush }),
 }));
 
 const textElement = {
@@ -253,10 +265,13 @@ vi.mock('@/components/roundtable', async () => {
 vi.mock('@/components/chat/chat-area', async () => {
   const React = await import('react');
   return {
-    ChatArea: React.forwardRef(function MockChatArea(_props, ref) {
+    ChatArea: React.forwardRef(function MockChatArea(props: Record<string, unknown>, ref) {
+      React.useEffect(() => {
+        mocks.chatAreaProps = props;
+      });
       React.useImperativeHandle(ref, () => ({
         sendMessage: mocks.sendMessage,
-        endActiveSession: vi.fn().mockResolvedValue(undefined),
+        endActiveSession: mocks.endActiveSession,
         endSession: mocks.endSession,
         startLecture: mocks.startLecture,
         addLectureMessage: vi.fn(),
@@ -284,6 +299,7 @@ vi.mock('@/lib/playback', () => ({
       _actionEngine: unknown,
       _audioPlayer: unknown,
       options: {
+        beforeSpeech?: () => void;
         onModeChange?: (mode: 'idle' | 'playing' | 'paused') => void;
         onUserInterrupt?: (text: string) => void;
         onComplete?: () => void;
@@ -295,6 +311,7 @@ vi.mock('@/lib/playback', () => ({
     stop() {
       mocks.engineStop();
     }
+    handleDiscussionError() {}
     getMode() {
       return mocks.engineMode;
     }
@@ -317,7 +334,9 @@ vi.mock('@/lib/playback', () => ({
     continuePlayback() {
       mocks.engineContinuePlayback();
     }
-    pause() {}
+    pause() {
+      mocks.enginePause();
+    }
     confirmDiscussion() {}
     skipDiscussion() {}
   },
@@ -351,7 +370,8 @@ vi.mock('@/lib/utils/audio-player', () => ({
 }));
 vi.mock('@/lib/hooks/use-discussion-tts', () => ({
   useDiscussionTTS: () => ({
-    cleanup: vi.fn(),
+    cleanup: mocks.ttsCleanup,
+    prime: mocks.prime,
     pause: vi.fn(),
     resume: vi.fn(),
     handleSegmentSealed: vi.fn(),
@@ -359,7 +379,15 @@ vi.mock('@/lib/hooks/use-discussion-tts', () => ({
   }),
 }));
 vi.mock('@/lib/store/widget-iframe', () => ({
-  useWidgetIframeStore: { getState: () => ({ getSendMessage: () => undefined }) },
+  useWidgetIframeStore: {
+    getState: () => ({
+      getSendMessage: () => undefined,
+      sendMessageByScene: {
+        'scene-1': mocks.sendFrameMessage,
+        'scene-2': mocks.hiddenFrameMessage,
+      },
+    }),
+  },
 }));
 vi.mock('@/lib/orchestration/registry/store', () => ({
   agentsToParticipants: () => [],
@@ -369,7 +397,6 @@ vi.mock('@/lib/orchestration/registry/store', () => ({
   ),
 }));
 vi.mock('@/lib/config/feature-flags', () => ({
-  isPiChatEnabled: () => mocks.piEnabled,
   isCoursewareReferenceEnabled: () => mocks.coursewareReferenceEnabled,
 }));
 
@@ -391,7 +418,6 @@ describe('PlaybackChromeRoot element-reference ownership', () => {
     mocks.sendMessage.mockResolvedValue(undefined);
     mocks.roundtableProps = undefined;
     mocks.canvasProps = undefined;
-    mocks.piEnabled = true;
     mocks.coursewareReferenceEnabled = true;
     mocks.topicActive = false;
     mocks.engineMode = 'idle';
@@ -401,9 +427,16 @@ describe('PlaybackChromeRoot element-reference ownership', () => {
     mocks.endSession.mockReset();
     mocks.endSession.mockResolvedValue(undefined);
     mocks.engineStop.mockReset();
+    mocks.enginePause.mockReset();
+    mocks.sendFrameMessage.mockReset();
+    mocks.hiddenFrameMessage.mockReset();
     mocks.engineStart.mockReset();
     mocks.engineContinuePlayback.mockReset();
     mocks.handleUserInterrupt.mockReset();
+    mocks.ttsCleanup.mockReset();
+    mocks.endActiveSession.mockReset();
+    mocks.endActiveSession.mockResolvedValue(undefined);
+    mocks.chatAreaProps = undefined;
     stageState.scenes = [scene, secondScene];
     stageState.currentSceneId = scene.id;
     stageState.setCurrentSceneId.mockClear();
@@ -442,6 +475,25 @@ describe('PlaybackChromeRoot element-reference ownership', () => {
       await Promise.resolve();
     });
   }
+
+  it('pauses playing narration when frame HTML media starts', async () => {
+    mocks.engineMode = 'playing';
+    const ownerRef = createRef<PlaybackChromeRootHandle>();
+    await renderOwner({ ref: ownerRef });
+    act(() => ownerRef.current?.pauseForInteractiveMedia());
+    expect(mocks.enginePause).toHaveBeenCalledOnce();
+    mocks.engineMode = 'paused';
+    act(() => ownerRef.current?.pauseForInteractiveMedia());
+    expect(mocks.enginePause).toHaveBeenCalledOnce();
+  });
+
+  it('notifies only the current frame before speech without awaiting a reply', async () => {
+    mocks.sendFrameMessage.mockReturnValue(new Promise(() => {}));
+    await renderOwner();
+    expect(mocks.engineOptions!.beforeSpeech!()).toBeUndefined();
+    expect(mocks.sendFrameMessage).toHaveBeenCalledWith('maic:media:control:v1', {});
+    expect(mocks.hiddenFrameMessage).not.toHaveBeenCalled();
+  });
 
   it('selects the stage snapshot whiteboard and sends an identity-only reference', async () => {
     const board = {
@@ -676,6 +728,24 @@ describe('PlaybackChromeRoot element-reference ownership', () => {
     );
   });
 
+  it.each(['idle', 'playing', 'paused'] as const)(
+    'forwards speech attribution once in %s mode without leaking it into the next text send',
+    async (mode) => {
+      mocks.engineMode = mode;
+      await renderOwner();
+      const speech = { inputSource: 'speech', transcriptionCallIds: ['first', 'second'] };
+      const send = mocks.roundtableProps?.onMessageSend as (
+        text: string,
+        attribution?: typeof speech,
+      ) => Promise<void>;
+      await act(async () => send('Spoken question', speech));
+      expect(mocks.sendMessage).toHaveBeenCalledExactlyOnceWith('Spoken question', speech);
+      expect(mocks.handleUserInterrupt).toHaveBeenCalledTimes(mode === 'idle' ? 0 : 1);
+      click('send');
+      expect(mocks.sendMessage).toHaveBeenLastCalledWith('Explain this', undefined);
+    },
+  );
+
   it.each(['playing', 'paused'] as const)(
     'freezes the draft through the synchronous %s interrupt bridge and sends exactly once',
     async (mode) => {
@@ -702,24 +772,6 @@ describe('PlaybackChromeRoot element-reference ownership', () => {
       );
     },
   );
-
-  it('hides the entry and sends an ordinary unreferenced message when Pi is off', async () => {
-    mocks.piEnabled = false;
-    await renderOwner();
-
-    expect(mocks.roundtableProps).toMatchObject({
-      showElementReference: false,
-      canPickSlideElement: false,
-      elementPickActive: false,
-    });
-    expect(container.querySelector('[data-testid="toggle-pick"]')).toBeNull();
-
-    click('send');
-
-    expect(mocks.handleUserInterrupt).not.toHaveBeenCalled();
-    expect(mocks.sendMessage).toHaveBeenCalledOnce();
-    expect(mocks.sendMessage).toHaveBeenCalledWith('Explain this', undefined);
-  });
 
   it('keeps Pi messaging available while the independent reference gate clears its UI state', async () => {
     await renderOwner();
@@ -872,6 +924,29 @@ describe('PlaybackChromeRoot element-reference ownership', () => {
     ).toBe(false);
   });
 
+  it('leaves the arrow keys to a focused video', async () => {
+    settingsState.setTTSVolume.mockClear();
+    await renderOwner();
+    const video = document.createElement('video');
+    container.appendChild(video);
+
+    for (const key of ['ArrowUp', 'ArrowDown']) {
+      const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+      act(() => {
+        video.dispatchEvent(event);
+      });
+      expect(event.defaultPrevented).toBe(false);
+    }
+    expect(settingsState.setTTSVolume).not.toHaveBeenCalled();
+
+    act(() => {
+      window.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true }),
+      );
+    });
+    expect(settingsState.setTTSVolume).toHaveBeenCalledTimes(1);
+  });
+
   it('freezes one Interactive identity for exactly one send and preserves it without a receipt', async () => {
     stageState.scenes = [interactiveScene];
     stageState.currentSceneId = interactiveScene.id;
@@ -941,6 +1016,60 @@ describe('PlaybackChromeRoot element-reference ownership', () => {
 
     expect(stageState.setCurrentSceneId).not.toHaveBeenCalled();
     expect(container.querySelector('[data-testid="owner-pill"]')).not.toBeNull();
+  });
+
+  it('primes on microphone activation and after clearing the previous turn on send', async () => {
+    await renderOwner();
+    mocks.prime.mockClear();
+    const activate = mocks.roundtableProps?.onUserInputActivity as (kind: string) => void;
+    act(() => activate('text_input'));
+    expect(mocks.prime).not.toHaveBeenCalled();
+    act(() => activate('recording_start'));
+    expect(mocks.prime).toHaveBeenCalledOnce();
+    mocks.prime.mockClear();
+    mocks.ttsCleanup.mockClear();
+    click('send');
+    expect(mocks.ttsCleanup).toHaveBeenCalledWith('new_message');
+    expect(mocks.ttsCleanup).toHaveBeenCalledBefore(mocks.prime);
+    expect(mocks.prime).toHaveBeenCalledBefore(mocks.sendMessage);
+  });
+
+  describe('discussion speech cleanup', () => {
+    it('stops speech when a live session fails', async () => {
+      await renderOwner();
+      mocks.ttsCleanup.mockClear();
+      act(() => (mocks.chatAreaProps?.onLiveSessionError as () => void)());
+      expect(mocks.ttsCleanup).toHaveBeenCalledOnce();
+    });
+
+    it('lets the chat area stop speech as soon as a stop is accepted', async () => {
+      await renderOwner();
+      expect(mocks.chatAreaProps?.onLiveSessionStopping).toBe(mocks.ttsCleanup);
+    });
+
+    it('stops speech before waiting for the session to end on a scene switch', async () => {
+      await renderOwner();
+      mocks.ttsCleanup.mockClear();
+      mocks.endActiveSession.mockClear();
+      stageState.currentSceneId = secondScene.id;
+      await rerenderOwner();
+      expect(mocks.endActiveSession).toHaveBeenCalledWith({ source: 'scene_switch' });
+      expect(mocks.ttsCleanup.mock.invocationCallOrder[0]).toBeLessThan(
+        mocks.endActiveSession.mock.invocationCallOrder[0],
+      );
+    });
+
+    it('stops speech before waiting for the session to end on teardown', async () => {
+      const ref: { current: { teardown: () => Promise<void> } | null } = { current: null };
+      await renderOwner({ ref });
+      mocks.ttsCleanup.mockClear();
+      mocks.endActiveSession.mockClear();
+      await act(async () => ref.current!.teardown());
+      expect(mocks.endActiveSession).toHaveBeenCalledOnce();
+      expect(mocks.ttsCleanup.mock.invocationCallOrder[0]).toBeLessThan(
+        mocks.endActiveSession.mock.invocationCallOrder[0],
+      );
+    });
   });
 
   it('stops the previous engine when switching to a non-playable scene', async () => {

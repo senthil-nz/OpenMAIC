@@ -98,11 +98,7 @@ export interface GenerationRunInput {
    * preference, not a model); the provider's default voice otherwise.
    */
   voice?: { providerId: string; voiceId: string; speed?: number };
-  /**
-   * The materials were uploaded for this run only (the composer's): they are
-   * released when the run completes or ends. Callers that reuse material ids
-   * across runs leave it out.
-   */
+  /** Accepted for older clients; successful uploads are retained regardless. */
   releaseMaterials?: boolean;
 }
 
@@ -157,6 +153,8 @@ export interface GenerationRunFailure {
   errorCode?: string;
   /** The provider's HTTP status, for a provider's refusal. */
   statusCode?: number;
+  /** The translation of a provider's recovery message, when available. */
+  messageKey?: string;
   /** In a run's own snapshot: the seq of the `step_failed` event that reported it. */
   failureSeq?: number;
   /** Where `retry` resumes a run that stopped without a step. */

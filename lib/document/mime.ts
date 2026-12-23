@@ -174,6 +174,8 @@ export const MINERU_CLOUD_MIMES: readonly string[] = [
 
 /** Local text extractor — no external dependency. */
 export const PLAIN_TEXT_MIMES: readonly string[] = [M.txt, M.markdown, 'text/x-markdown'];
+export const LOCAL_PPTX_MIMES: readonly string[] = [M.pptx];
+export const LOCAL_COURSE_DOCUMENT_PROVIDERS = ['plain-text', 'local-pptx'] as const;
 
 /**
  * AliDocMind (LLM version) image formats per the official contract:
@@ -193,12 +195,40 @@ export const ALIDOCMIND_MIMES: readonly string[] = [
   ...ALIDOCMIND_IMAGE_MIMES,
 ];
 
+/**
+ * MiniCPM-OCR parses PDFs and images; its pipeline accepts PNG, JPG/JPEG,
+ * BMP and WebP (no GIF or JP2).
+ */
+export const MINICPM_OCR_IMAGE_MIMES: readonly string[] = [M.png, M.jpeg, M.bmp, M.webp];
+
+export const MINICPM_OCR_MIMES: readonly string[] = [M.pdf, ...MINICPM_OCR_IMAGE_MIMES];
+
+/**
+ * DeepSeek OCR: PDF, Word, PowerPoint and images, detected from the content.
+ * https://api-docs.deepseek.com/guides/ocr
+ */
+export const DEEPSEEK_OCR_MIMES: readonly string[] = [
+  M.pdf,
+  M.doc,
+  M.docx,
+  M.ppt,
+  M.pptx,
+  M.png,
+  M.jpeg,
+  M.webp,
+  M.gif,
+  M.bmp,
+];
+
 export const PROVIDER_SUPPORTED_MIME_TYPES: Record<string, readonly string[]> = {
   unpdf: [M.pdf],
   mineru: MINERU_SELFHOST_MIMES,
   'mineru-cloud': MINERU_CLOUD_MIMES,
   alidocmind: ALIDOCMIND_MIMES,
+  'minicpm-ocr': MINICPM_OCR_MIMES,
+  'deepseek-ocr': DEEPSEEK_OCR_MIMES,
   'plain-text': PLAIN_TEXT_MIMES,
+  'local-pptx': LOCAL_PPTX_MIMES,
 };
 
 // ─── Media (audio/video) provider capability matrix ──────────────────────────

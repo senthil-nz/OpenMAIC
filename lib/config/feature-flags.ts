@@ -11,16 +11,21 @@ function readBoolean(envValue: string | undefined): boolean {
   return envValue === 'true' || envValue === '1';
 }
 
-function readDefaultOnBoolean(envValue: string | undefined): boolean {
-  return envValue === undefined || envValue === '' || readBoolean(envValue);
-}
-
 /**
  * Server-only gate for durable background agent execution. This is evaluated
  * at process runtime and is never exposed to the browser bundle.
  */
 export function isAgentRuntimeEnabled(): boolean {
   return readBoolean(process.env.OPENMAIC_AGENT_RUNTIME_ENABLED);
+}
+
+/**
+ * The agent writes every page itself instead of calling the page generators.
+ * Server-only, read per run. It covers all page types: there is no per-type
+ * choice, so a session never mixes the two ways of writing a page.
+ */
+export function isDirectPageAuthoringEnabled(): boolean {
+  return readBoolean(process.env.OPENMAIC_AGENT_DIRECT_PAGE_AUTHORING);
 }
 
 /** The Node runtime can start the runner only with a non-empty database URL. */
@@ -52,52 +57,29 @@ export function isServerPersistenceConfigured(): boolean {
  * Build-time workbench affordance. This public flag is separate from the
  * server runtime gate because Next.js inlines NEXT_PUBLIC values into client
  * bundles; both gates must be on before a workbench page is reachable.
+ *
+ * `NEXT_PUBLIC_PRO_WORKBENCH_ENABLED` is the previous name, still read when the
+ * new one is unset, until its removal in 1.6.0, so existing deployments keep
+ * their workbench across the rename.
  */
-export function isProWorkbenchEnabled(): boolean {
+export function isWorkbenchEnabled(): boolean {
+  const value = process.env.NEXT_PUBLIC_WORKBENCH_ENABLED;
+  if (value !== undefined && value !== '') return readBoolean(value);
   return readBoolean(process.env.NEXT_PUBLIC_PRO_WORKBENCH_ENABLED);
 }
 
 /**
- * MAIC Editor (Pro mode) gate. Default OFF — gates only the Pro toggle
- * affordance in `Header`. The `StageMode` type union is unaffected so
- * existing code paths typecheck identically with the flag in either
- * state.
+ * Classroom editor gate. Default OFF — gates only the edit toggle in `Header`.
+ * The `StageMode` type union is unaffected so existing code paths typecheck
+ * identically with the flag in either state.
  *
- * Implied by the Pro workbench flag: the workbench IS Pro mode, and a
- * workbench build without the editor toggle has no way to edit a course.
- * The standalone flag remains for deployments that want the classroom
- * editor without the workbench.
+ * Implied by the workbench flag: editing a course is part of the workbench,
+ * and a workbench build without the editor has no way to edit a course. The
+ * standalone flag remains for deployments that want the classroom editor
+ * without the workbench.
  */
 export function isMaicEditorEnabled(): boolean {
-  return isProWorkbenchEnabled() || readBoolean(process.env.NEXT_PUBLIC_MAIC_EDITOR_ENABLED);
-}
-
-/**
- * Experimental playback canvas renderer. Default OFF so classroom playback uses
- * the legacy in-app renderer unless explicitly enabled in `.env.local`.
- */
-export function isPlaybackRendererEnabled(): boolean {
-  return readBoolean(process.env.NEXT_PUBLIC_MAIC_PLAYBACK_RENDERER_ENABLED);
-}
-
-/**
- * Experimental Pro-mode slide editor renderer. Default OFF so professional
- * editing keeps using the legacy in-app editor canvas unless explicitly enabled
- * in `.env.local`.
- */
-export function isEditorRendererEnabled(): boolean {
-  return readBoolean(process.env.NEXT_PUBLIC_MAIC_EDITOR_RENDERER_ENABLED);
-}
-
-/**
- * Pi-based classroom chat runtime. Default ON. The same public flag selects
- * the client runtime and gates the corresponding server route. Operators can
- * set it to `false` or `0` and rebuild to roll back to the legacy runtime.
- * next.config.ts pins the default too, so runtime-only overrides cannot split
- * the built client's choice from the server route gate.
- */
-export function isPiChatEnabled(): boolean {
-  return readDefaultOnBoolean(process.env.NEXT_PUBLIC_PI_CHAT_ENABLED);
+  return isWorkbenchEnabled() || readBoolean(process.env.NEXT_PUBLIC_MAIC_EDITOR_ENABLED);
 }
 
 /**
@@ -160,4 +142,9 @@ export function isVideoExportEnabled(): boolean {
 /** Experimental PPTX import entry point. Default OFF. */
 export function isPptxImportEnabled(): boolean {
   return readBoolean(process.env.NEXT_PUBLIC_ENABLE_PPTX_IMPORT);
+}
+
+/** Deployment-level exporter SDK rollout. Read on the server at request time. */
+export function isExporterSdkEnabled(): boolean {
+  return readBoolean(process.env.OPENMAIC_ENABLE_EXPORTER_SDK);
 }

@@ -1,13 +1,29 @@
-import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest';
+import type { ModelConfigFile } from '@/lib/server/model-config/openmaic-yml';
+
+async function deployment(config: ModelConfigFile | null) {
+  const { setDeploymentConfigForTests } = await import('@/lib/server/model-config/runtime');
+  if (!config) {
+    setDeploymentConfigForTests();
+    return;
+  }
+  setDeploymentConfigForTests({
+    layer: { source: 'deployment', config },
+    legacy: false,
+    notices: [],
+  });
+}
 
 describe('server web search config', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     vi.resetModules();
     vi.unstubAllEnvs();
     delete process.env.TAVILY_API_KEY;
     delete process.env.TAVILY_BASE_URL;
     delete process.env.EXA_API_KEY;
     delete process.env.EXA_BASE_URL;
+    delete process.env.FIRECRAWL_API_KEY;
+    delete process.env.FIRECRAWL_BASE_URL;
     delete process.env.BOCHA_API_KEY;
     delete process.env.BOCHA_BASE_URL;
     delete process.env.BRAVE_API_KEY;
@@ -20,7 +36,13 @@ describe('server web search config', () => {
     delete process.env.WEB_SEARCH_CLAUDE_BASE_URL;
     delete process.env.WEB_SEARCH_CLAUDE_MODELS;
     delete process.env.SEARXNG_BASE_URL;
+    delete process.env.KIMI_API_KEY;
+    delete process.env.KIMI_BASE_URL;
+    delete process.env.WEB_SEARCH_KIMI_ENABLED;
+    await deployment(null);
   });
+
+  afterEach(() => deployment(null));
 
   it('rejects client-controlled base URLs outside the provider allowlist', async () => {
     const { resolveSafeClientWebSearchBaseUrl } = await import('@/lib/server/web-search-config');
@@ -59,37 +81,26 @@ describe('server web search config', () => {
     ).toThrow('Unsupported Bocha base URL');
   });
 
-  it('allows official Exa client base URLs and resolves client credentials', async () => {
-    const { resolveClassroomWebSearchConfig, resolveSafeClientWebSearchBaseUrl } =
-      await import('@/lib/server/web-search-config');
-
-    expect(resolveSafeClientWebSearchBaseUrl('exa', 'https://api.exa.ai/search')).toBe(
-      'https://api.exa.ai/search',
-    );
-    expect(
-      await resolveClassroomWebSearchConfig(null, {
-        webSearchProviderId: 'exa',
-        webSearchApiKey: 'exa-client-key',
-        webSearchBaseUrl: 'https://api.exa.ai',
-      }),
-    ).toEqual({
-      providerId: 'exa',
-      apiKey: 'exa-client-key',
-      baseUrl: 'https://api.exa.ai',
-    });
-  });
-
-  it('resolves Exa classroom config from server environment variables', async () => {
-    vi.stubEnv('EXA_API_KEY', 'exa-server-key');
-    vi.stubEnv('EXA_BASE_URL', 'https://proxy.example.com/exa');
-    const { resolveClassroomWebSearchConfig } = await import('@/lib/server/web-search-config');
-
-    expect(await resolveClassroomWebSearchConfig(null, { webSearchProviderId: 'exa' })).toEqual({
-      providerId: 'exa',
-      apiKey: 'exa-server-key',
-      baseUrl: 'https://proxy.example.com/exa',
-    });
-  });
+  it.each([
+    ['exa', 'exa', 'https://proxy.example.com/exa', 'exa-server-key'],
+    ['firecrawl', 'firecrawl', 'https://firecrawl.example.com', 'fc-server-key'],
+    ['minimax-search', 'minimax', 'https://api.minimaxi.com', 'minimax-server-key'],
+    ['searxng', 'searxng', 'http://search.example.com:6060', undefined],
+  ])(
+    'resolves the %s backend from the webSearch slot',
+    async (preset, providerId, baseUrl, apiKey) => {
+      await deployment({
+        providers: { search: { preset, baseUrl, apiKey } },
+        slots: { webSearch: 'search' },
+      });
+      const { resolveClassroomWebSearchConfig } = await import('@/lib/server/web-search-config');
+      expect(await resolveClassroomWebSearchConfig(null)).toMatchObject({
+        providerId,
+        baseUrl,
+        apiKey: apiKey ?? '',
+      });
+    },
+  );
 
   it('allows official MiniMax client base URLs', async () => {
     const { resolveSafeClientWebSearchBaseUrl } = await import('@/lib/server/web-search-config');
@@ -100,94 +111,6 @@ describe('server web search config', () => {
         'https://api.minimaxi.com/v1/coding_plan/search',
       ),
     ).toBe('https://api.minimaxi.com/v1/coding_plan/search');
-  });
-
-  it('resolves classroom web search config from selected provider and client key', async () => {
-    const { resolveClassroomWebSearchConfig } = await import('@/lib/server/web-search-config');
-
-    expect(
-      await resolveClassroomWebSearchConfig(null, {
-        webSearchProviderId: 'bocha',
-        webSearchApiKey: 'bocha-client-key',
-        webSearchBaseUrl: 'https://api.bochaai.com/v1',
-      }),
-    ).toEqual({
-      providerId: 'bocha',
-      apiKey: 'bocha-client-key',
-      baseUrl: 'https://api.bochaai.com/v1',
-    });
-  });
-
-  it("keeps a classroom request's own provider and key over the server's configured one", async () => {
-    vi.stubEnv('TAVILY_API_KEY', 'server-tavily');
-    const { resolveClassroomWebSearchConfig, resolveWebSearchConnection } =
-      await import('@/lib/server/web-search-config');
-    const requested = { webSearchProviderId: 'exa' as const, webSearchApiKey: 'exa-client-key' };
-
-    expect(await resolveClassroomWebSearchConfig(null, requested)).toMatchObject({
-      providerId: 'exa',
-      apiKey: 'exa-client-key',
-    });
-    // The 1.1.x /api/web-search route preferred the operator's backend.
-    expect(
-      await resolveWebSearchConnection(null, requested, { preferServerProvider: true }),
-    ).toMatchObject({ providerId: 'tavily', apiKey: 'server-tavily' });
-  });
-
-  it('rejects unsupported client base URLs at the classroom server boundary', async () => {
-    const { resolveClassroomWebSearchConfig } = await import('@/lib/server/web-search-config');
-
-    await expect(
-      resolveClassroomWebSearchConfig(null, {
-        webSearchProviderId: 'bocha',
-        webSearchApiKey: 'bocha-client-key',
-        webSearchBaseUrl: 'https://evil.example.com/steal-key',
-      }),
-    ).rejects.toThrow('Unsupported Bocha base URL');
-  });
-
-  it('uses server base URL for classroom web search config instead of client-controlled URLs', async () => {
-    vi.stubEnv('BOCHA_API_KEY', 'bocha-server-key');
-    vi.stubEnv('BOCHA_BASE_URL', 'http://internal-proxy.local/bocha');
-
-    const { resolveClassroomWebSearchConfig } = await import('@/lib/server/web-search-config');
-
-    expect(
-      await resolveClassroomWebSearchConfig(null, {
-        webSearchProviderId: 'bocha',
-        webSearchApiKey: 'stale-client-key',
-        webSearchBaseUrl: 'https://api.bochaai.com/v1',
-      }),
-    ).toEqual({
-      providerId: 'bocha',
-      apiKey: 'bocha-server-key',
-      baseUrl: 'http://internal-proxy.local/bocha',
-    });
-  });
-
-  it('resolves Brave classroom web search config without an API key', async () => {
-    const { resolveClassroomWebSearchConfig } = await import('@/lib/server/web-search-config');
-
-    expect(await resolveClassroomWebSearchConfig(null, { webSearchProviderId: 'brave' })).toEqual({
-      providerId: 'brave',
-      apiKey: '',
-      baseUrl: undefined,
-    });
-  });
-
-  it('resolves MiniMax classroom web search config from dedicated server env vars', async () => {
-    vi.stubEnv('WEB_SEARCH_MINIMAX_API_KEY', 'minimax-server-key');
-    vi.stubEnv('WEB_SEARCH_MINIMAX_BASE_URL', 'https://api.minimaxi.com');
-
-    const { resolveClassroomWebSearchConfig } = await import('@/lib/server/web-search-config');
-
-    expect(await resolveClassroomWebSearchConfig(null, { webSearchProviderId: 'minimax' })).toEqual(
-      {
-        providerId: 'minimax',
-        apiKey: 'minimax-server-key',
-        baseUrl: 'https://api.minimaxi.com',
-      },
-    );
   });
 
   it('allows official Claude client base URLs and rejects others', async () => {
@@ -204,52 +127,6 @@ describe('server web search config', () => {
     ).toThrow('Unsupported Claude base URL');
   });
 
-  it('resolves Claude classroom web search config with the client-selected model', async () => {
-    const { resolveClassroomWebSearchConfig } = await import('@/lib/server/web-search-config');
-
-    expect(
-      await resolveClassroomWebSearchConfig(null, {
-        webSearchProviderId: 'claude',
-        webSearchApiKey: 'sk-client-key',
-        webSearchModelId: 'claude-opus-5',
-      }),
-    ).toEqual({
-      providerId: 'claude',
-      apiKey: 'sk-client-key',
-      baseUrl: undefined,
-      claudeModelId: 'claude-opus-5',
-    });
-  });
-
-  it("applies the request's Claude model to the server's default search provider", async () => {
-    vi.stubEnv('WEB_SEARCH_CLAUDE_API_KEY', 'sk-server-key');
-    const { resolveClassroomWebSearchConfig } = await import('@/lib/server/web-search-config');
-
-    expect(
-      await resolveClassroomWebSearchConfig(null, { webSearchModelId: 'claude-opus-5' }),
-    ).toMatchObject({ providerId: 'claude', claudeModelId: 'claude-opus-5' });
-  });
-
-  it('pins the Claude model from WEB_SEARCH_CLAUDE_MODELS over the client model', async () => {
-    vi.stubEnv('WEB_SEARCH_CLAUDE_API_KEY', 'sk-server-key');
-    vi.stubEnv('WEB_SEARCH_CLAUDE_BASE_URL', 'https://api.anthropic.com/v1');
-    vi.stubEnv('WEB_SEARCH_CLAUDE_MODELS', 'claude-sonnet-5,claude-opus-5');
-
-    const { resolveClassroomWebSearchConfig } = await import('@/lib/server/web-search-config');
-
-    expect(
-      await resolveClassroomWebSearchConfig(null, {
-        webSearchProviderId: 'claude',
-        webSearchModelId: 'claude-haiku-4-5',
-      }),
-    ).toEqual({
-      providerId: 'claude',
-      apiKey: 'sk-server-key',
-      baseUrl: 'https://api.anthropic.com/v1',
-      claudeModelId: 'claude-sonnet-5',
-    });
-  });
-
   it.each([
     'http://127.0.0.1:6060',
     'http://localhost:6060',
@@ -262,44 +139,38 @@ describe('server web search config', () => {
       'Unsupported SearXNG base URL',
     );
   });
+});
 
-  it('resolves SearXNG classroom web search config from server base URL', async () => {
-    vi.stubEnv('SEARXNG_BASE_URL', 'http://192.168.161.100:6060');
+describe('Kimi official search bases', () => {
+  it.each([
+    'https://api.moonshot.cn/v1',
+    'https://api.moonshot.ai/v1',
+    'https://api.kimi.com/coding/v1',
+    'https://api.kimi.ai/coding/v1',
+  ])('accepts %s', async (baseUrl) => {
+    const { resolveSafeClientWebSearchBaseUrl } = await import('@/lib/server/web-search-config');
+    expect(resolveSafeClientWebSearchBaseUrl('kimi', baseUrl)).toBe(baseUrl);
+  });
+  it('rejects lookalike endpoints', async () => {
+    const { resolveSafeClientWebSearchBaseUrl } = await import('@/lib/server/web-search-config');
+    expect(() =>
+      resolveSafeClientWebSearchBaseUrl('kimi', 'https://api.kimi.com.openmaic.test/coding/v1'),
+    ).toThrow('Unsupported Kimi base URL');
+  });
+});
 
-    const { resolveClassroomWebSearchConfig } = await import('@/lib/server/web-search-config');
-
-    expect(await resolveClassroomWebSearchConfig(null, { webSearchProviderId: 'searxng' })).toEqual(
-      {
-        providerId: 'searxng',
-        apiKey: '',
-        baseUrl: 'http://192.168.161.100:6060',
-      },
-    );
+describe('chat-only Kimi search requests', () => {
+  beforeEach(() => {
+    vi.resetModules();
+    vi.unstubAllEnvs();
+    vi.stubEnv('KIMI_API_KEY', 'operator-chat-key');
+    vi.stubEnv('WEB_SEARCH_KIMI_ENABLED', '');
+    vi.stubEnv('TAVILY_API_KEY', '');
+    vi.stubEnv('SEARXNG_BASE_URL', '');
   });
 
-  it('returns undefined for SearXNG classroom config without a base URL', async () => {
+  it('does not select the operator chat account when no search slot is assigned', async () => {
     const { resolveClassroomWebSearchConfig } = await import('@/lib/server/web-search-config');
-
-    expect(
-      await resolveClassroomWebSearchConfig(null, { webSearchProviderId: 'searxng' }),
-    ).toBeUndefined();
-  });
-
-  it('keeps Baidu sub-source toggles in classroom web search config', async () => {
-    vi.stubEnv('BAIDU_API_KEY', 'baidu-server-key');
-
-    const { resolveClassroomWebSearchConfig } = await import('@/lib/server/web-search-config');
-
-    expect(
-      await resolveClassroomWebSearchConfig(null, {
-        webSearchProviderId: 'baidu',
-        baiduSubSources: { webSearch: false, baike: true, scholar: false },
-      }),
-    ).toEqual({
-      providerId: 'baidu',
-      apiKey: 'baidu-server-key',
-      baseUrl: undefined,
-      baiduSubSources: { webSearch: false, baike: true, scholar: false },
-    });
+    expect(await resolveClassroomWebSearchConfig(null)).toBeUndefined();
   });
 });

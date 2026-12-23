@@ -1,10 +1,13 @@
+import { isPBLRoleSession } from '@/lib/pbl/v3/session-kind';
 /** Agent runtime control plane for durable follow-up messages. */
+import { assertWorkspaceModelsAuthorized } from '@/lib/server/model-config/runtime';
 import { AgentSessionAccessError } from '@openmaic/storage';
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 
 import { isAgentRuntimeConfigured } from '@/lib/config/feature-flags';
 import { apiError } from '@/lib/server/api-response';
+import { supportedLocaleOf } from '@/lib/i18n/types';
 import { MAX_SESSION_TEXT_LENGTH } from '@/lib/server/agent-runtime/limits';
 import { getAgentSessionStore } from '@/lib/server/agent-runtime/store';
 import { scheduleConversationTitle } from '@/lib/server/agent-runtime/conversation-title-task';
@@ -15,6 +18,7 @@ import {
 } from '@/lib/persistence/owner-merges';
 import { decodeElementRefs } from '@/lib/workbench/element-refs';
 import { decodeCourseRefs } from '@/lib/workbench/course-refs';
+import { decodeQuestionAnswer } from '@/lib/workbench/question-answer';
 import {
   bindOwnerMaterialsToSession,
   SessionMaterialBindingError,
@@ -29,6 +33,8 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
 
   return withRequestOwner(req, async ({ ownerId }, responseHeaders) => {
     const { id } = await params;
+    if (isPBLRoleSession(id))
+      return new Response('Not found', { status: 404, headers: responseHeaders });
     const store = await getAgentSessionStore();
     const meta = await store.getSession(id);
     if (!meta || meta.ownerId !== ownerId) {
@@ -40,6 +46,10 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       materialIds?: unknown;
       elementRefs?: unknown;
       courseRefs?: unknown;
+      /** The interface language the message is sent from; an unsupported value is ignored. */
+      locale?: unknown;
+      /** How the message answers an `ask_user` question, when it does. */
+      questionAnswer?: unknown;
     } = {};
     try {
       body = ((await req.json()) ?? {}) as typeof body;
@@ -71,11 +81,17 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       return response;
     }
     const decodedCourseRefs = decodeCourseRefs(body.courseRefs ?? []);
+    // Only a supported code is kept: it names the copy the run's tools load.
+    const locale = supportedLocaleOf(body.locale);
     if (!decodedCourseRefs.ok) {
       const response = apiError('INVALID_REQUEST', 400, decodedCourseRefs.error);
       responseHeaders.forEach((value, name) => response.headers.append(name, value));
       return response;
     }
+    // Provenance is metadata about the answer, never a reason to lose it: a
+    // malformed value is dropped and the message is delivered without it.
+    const decodedQuestionAnswer = decodeQuestionAnswer(body.questionAnswer);
+    const questionAnswer = decodedQuestionAnswer.ok ? decodedQuestionAnswer.answer : undefined;
     if (!text && materialIds.length === 0) {
       const response = apiError('MISSING_REQUIRED_FIELD', 400, 'text is required');
       responseHeaders.forEach((value, name) => response.headers.append(name, value));
@@ -91,6 +107,15 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       return response;
     }
 
+    await assertWorkspaceModelsAuthorized(ownerId, [
+      'agent',
+      'agent.title',
+      'image',
+      'video',
+      'tts',
+      'asr',
+      'webSearch',
+    ]);
     try {
       const materials = materialIds.length
         ? await bindOwnerMaterialsToSession(id, ownerId, materialIds)
@@ -102,6 +127,9 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
           ...(materials.length ? { materials } : {}),
           ...(decodedElementRefs.refs.length ? { elementRefs: decodedElementRefs.refs } : {}),
           ...(decodedCourseRefs.refs.length ? { courseRefs: decodedCourseRefs.refs } : {}),
+          ...(locale ? { locale } : {}),
+          // Only a message with text is an answer (the open-question rule).
+          ...(text && questionAnswer ? { questionAnswer } : {}),
         },
         { expectedOwnerId: ownerId },
       );

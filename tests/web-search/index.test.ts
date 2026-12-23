@@ -5,9 +5,12 @@ const searchWithBraveMock = vi.hoisted(() => vi.fn());
 const searchWithClaudeMock = vi.hoisted(() => vi.fn());
 const searchWithBaiduMock = vi.hoisted(() => vi.fn());
 const searchWithTavilyMock = vi.hoisted(() => vi.fn());
+const searchWithDeepSeekMock = vi.hoisted(() => vi.fn());
+const searchWithKimiMock = vi.hoisted(() => vi.fn());
 const searchWithMiniMaxMock = vi.hoisted(() => vi.fn());
 const searchWithDoubaoMock = vi.hoisted(() => vi.fn());
 const searchWithExaMock = vi.hoisted(() => vi.fn());
+const searchWithFirecrawlMock = vi.hoisted(() => vi.fn());
 const searchWithSearxngMock = vi.hoisted(() => vi.fn());
 
 vi.mock('@/lib/web-search/bocha', () => ({
@@ -30,6 +33,10 @@ vi.mock('@/lib/web-search/tavily', () => ({
   searchWithTavily: searchWithTavilyMock,
 }));
 
+vi.mock('@/lib/web-search/deepseek', () => ({ searchWithDeepSeek: searchWithDeepSeekMock }));
+
+vi.mock('@/lib/web-search/kimi', () => ({ searchWithKimi: searchWithKimiMock }));
+
 vi.mock('@/lib/web-search/minimax', () => ({
   searchWithMiniMax: searchWithMiniMaxMock,
 }));
@@ -40,6 +47,10 @@ vi.mock('@/lib/web-search/doubao', () => ({
 
 vi.mock('@/lib/web-search/exa', () => ({
   searchWithExa: searchWithExaMock,
+}));
+
+vi.mock('@/lib/web-search/firecrawl', () => ({
+  searchWithFirecrawl: searchWithFirecrawlMock,
 }));
 
 vi.mock('@/lib/web-search/searxng', () => ({
@@ -56,8 +67,10 @@ describe('searchWeb', () => {
     searchWithBaiduMock.mockReset();
     searchWithTavilyMock.mockReset();
     searchWithMiniMaxMock.mockReset();
+    searchWithKimiMock.mockReset();
     searchWithDoubaoMock.mockReset();
     searchWithExaMock.mockReset();
+    searchWithFirecrawlMock.mockReset();
     searchWithSearxngMock.mockReset();
   });
 
@@ -145,6 +158,36 @@ describe('searchWeb', () => {
     });
   });
 
+  it('dispatches Firecrawl provider requests', async () => {
+    searchWithFirecrawlMock.mockResolvedValueOnce({
+      answer: '',
+      sources: [],
+      query: 'q',
+      responseTime: 0.2,
+    });
+
+    await expect(
+      searchWeb({
+        providerId: 'firecrawl',
+        query: 'q',
+        apiKey: 'fc-key',
+        maxResults: 8,
+        baseUrl: 'https://api.firecrawl.dev',
+      }),
+    ).resolves.toEqual({
+      answer: '',
+      sources: [],
+      query: 'q',
+      responseTime: 0.2,
+    });
+    expect(searchWithFirecrawlMock).toHaveBeenCalledWith({
+      query: 'q',
+      apiKey: 'fc-key',
+      maxResults: 8,
+      baseUrl: 'https://api.firecrawl.dev',
+    });
+  });
+
   it('dispatches Claude provider requests with the selected model', async () => {
     searchWithClaudeMock.mockResolvedValueOnce({
       answer: 'claude answer',
@@ -214,36 +257,6 @@ describe('searchWeb', () => {
       query: 'q',
       maxResults: undefined,
       baseUrl: undefined,
-    });
-  });
-
-  it('dispatches Baidu provider requests with sub-source toggles', async () => {
-    searchWithBaiduMock.mockResolvedValueOnce({
-      answer: '',
-      sources: [],
-      query: 'q',
-      responseTime: 0.4,
-    });
-
-    await expect(
-      searchWeb({
-        providerId: 'baidu',
-        query: 'q',
-        apiKey: 'baidu-key',
-        baiduSubSources: { webSearch: false, baike: true, scholar: false },
-      }),
-    ).resolves.toEqual({
-      answer: '',
-      sources: [],
-      query: 'q',
-      responseTime: 0.4,
-    });
-    expect(searchWithBaiduMock).toHaveBeenCalledWith({
-      query: 'q',
-      apiKey: 'baidu-key',
-      maxResults: undefined,
-      baseUrl: undefined,
-      subSources: { webSearch: false, baike: true, scholar: false },
     });
   });
 
@@ -346,10 +359,13 @@ describe('searchWeb', () => {
     }> = [
       { providerId: 'tavily', adapter: searchWithTavilyMock },
       { providerId: 'exa', adapter: searchWithExaMock },
+      { providerId: 'firecrawl', adapter: searchWithFirecrawlMock },
       { providerId: 'bocha', adapter: searchWithBochaMock },
       { providerId: 'brave', adapter: searchWithBraveMock },
       { providerId: 'baidu', adapter: searchWithBaiduMock },
       { providerId: 'claude', adapter: searchWithClaudeMock },
+      { providerId: 'kimi', adapter: searchWithKimiMock },
+      { providerId: 'deepseek', adapter: searchWithDeepSeekMock },
       { providerId: 'minimax', adapter: searchWithMiniMaxMock },
       { providerId: 'doubao', adapter: searchWithDoubaoMock },
       {

@@ -8,6 +8,7 @@ import {
 } from '@/lib/document';
 import {
   getDocumentExtractorManifestEntries,
+  getDocumentExtractorManifestEntry,
   getMediaExtractorManifestEntries,
 } from '@/lib/document/extractors/manifest';
 import { PROVIDER_SUPPORTED_MIME_TYPES } from '@/lib/document/mime';
@@ -26,17 +27,35 @@ describe('document extractor registry', () => {
 
     expect(providers.map((provider) => provider.id)).toEqual([
       'plain-text',
+      'local-pptx',
       'unpdf',
       'mineru',
       'mineru-cloud',
       'alidocmind',
+      'minicpm-ocr',
+      'deepseek-ocr',
     ]);
     expect(providers.every((provider) => provider.supportedMimeTypes)).toBe(true);
     expect(
       providers
-        .filter((provider) => provider.id !== 'plain-text')
+        .filter((provider) => provider.id !== 'plain-text' && provider.id !== 'local-pptx')
         .every((provider) => provider.supportedMimeTypes.includes('application/pdf')),
     ).toBe(true);
+  });
+
+  it('marks the parsing services a deployment configures, not the local extractors', () => {
+    const providers = getDocumentExtractorProviders();
+
+    expect(
+      providers
+        .filter((provider) => !provider.requiresServiceConfig)
+        .map((provider) => provider.id),
+    ).toEqual(['plain-text', 'local-pptx', 'unpdf']);
+    for (const provider of providers) {
+      expect(provider.requiresServiceConfig, `provider ${provider.id}`).toBe(
+        getDocumentExtractorManifestEntry(provider.id)?.requiresServiceConfig,
+      );
+    }
   });
 
   it('exposes a local plain-text extractor for TXT and Markdown', () => {
@@ -155,11 +174,18 @@ describe('document extractor registry', () => {
     ).toThrow(/No document extractor supports MIME type/);
   });
 
-  it('can capability-match Office course material to MinerU', () => {
+  it('prefers local PPTX for text and still matches remote extractors by capability or id', () => {
     expect(
       selectDocumentExtractorProvider({
         mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
         requiredCapabilities: { text: true },
+      }).id,
+    ).toBe('local-pptx');
+
+    expect(
+      selectDocumentExtractorProvider({
+        mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+        requiredCapabilities: { ocr: true },
       }).id,
     ).toBe('mineru');
 
@@ -206,6 +232,29 @@ describe('document extractor registry', () => {
       ocr: true,
       async: true,
     });
+  });
+
+  it('exposes MiniCPM-OCR for PDFs and images with async OCR capability', () => {
+    const minicpm = getDocumentExtractorProvider('minicpm-ocr');
+    expect(minicpm).toBeDefined();
+    expect(minicpm?.displayName).toBe('MiniCPM-OCR');
+    expect(minicpm?.supportedMimeTypes).toEqual([
+      'application/pdf',
+      'image/png',
+      'image/jpeg',
+      'image/bmp',
+      'image/webp',
+    ]);
+    expect(minicpm?.capabilities).toMatchObject({
+      text: true,
+      images: false,
+      tables: true,
+      formulas: true,
+      layout: true,
+      ocr: true,
+      async: true,
+    });
+    expect(minicpm?.requiresServiceConfig).toBe(true);
   });
 
   it('keeps the client-safe manifest in exact sync with both registries (RFC #1153 part 1)', () => {

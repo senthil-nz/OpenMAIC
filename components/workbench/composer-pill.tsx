@@ -1,8 +1,9 @@
 'use client';
 
 /**
- * Composer pills — the one visual language for everything staged above the input
- * box: an uploaded material, a loaded skill, a referenced slide element.
+ * Composer pills — the one visual language for the references staged above the
+ * input box: a named course, a referenced slide element. (Attached files have
+ * their own cards: `composer-attachments.tsx`.)
  *
  * Before this there were three: a 6px-radius bordered chip for materials, a
  * 5px-radius accent chip for skills, and nothing for elements. They also sat on
@@ -14,17 +15,17 @@
  * The register is deliberately quiet. The workbench composer is a single input
  * box and this row sits directly above it: it is a receipt for what is attached,
  * not a second control panel. So: one line, 11px, a hairline, a wash at ~8%
- * strength, and colour only where colour carries meaning (accent = a skill is
- * steering the turn, ref = these elements are pinned on the canvas right now,
- * danger = this one failed). The remove affordance stays at low contrast until
+ * strength, and colour only where colour carries meaning (accent = a course
+ * is named for the turn, ref = these elements are pinned on the canvas right
+ * now). The remove affordance stays at low contrast until
  * the pill is hovered — a row of six bright ✕ glyphs is the loudest thing on a
  * surface whose loudest thing should be the send button.
  */
-import { Loader2, X } from 'lucide-react';
+import { X } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { cn } from '@/lib/utils/cn';
 
-export type ComposerPillTone = 'neutral' | 'accent' | 'ref' | 'pending' | 'danger';
+export type ComposerPillTone = 'neutral' | 'accent' | 'ref';
 
 /**
  * `ref` borrows the violet of the canvas pin on purpose: a numbered pin on the
@@ -35,16 +36,12 @@ const TONE: Record<ComposerPillTone, string> = {
   neutral: 'border-border bg-muted/50 text-foreground/85',
   accent: 'border-primary/30 bg-primary/[0.08] text-primary',
   ref: 'border-violet-400/45 bg-violet-500/[0.08] text-violet-700 dark:border-violet-400/40 dark:text-violet-300',
-  pending: 'border-border/70 bg-transparent text-muted-foreground',
-  danger: 'border-destructive/40 bg-destructive/10 text-destructive',
 };
 
 const REMOVE_TONE: Record<ComposerPillTone, string> = {
   neutral: 'hover:bg-foreground/10',
   accent: 'hover:bg-primary/15',
   ref: 'hover:bg-violet-500/15',
-  pending: 'hover:bg-foreground/10',
-  danger: 'hover:bg-destructive/15',
 };
 
 /** Wash behind the ordinal badge, per tone (only `ref` numbers its pills today). */
@@ -52,8 +49,6 @@ const ORDINAL_TONE: Record<ComposerPillTone, string> = {
   neutral: 'bg-foreground/10',
   accent: 'bg-primary/15',
   ref: 'bg-violet-500/18',
-  pending: 'bg-foreground/10',
-  danger: 'bg-destructive/15',
 };
 
 /** The row a composer's pills live in — one place for its gap and wrapping. */
@@ -168,23 +163,5 @@ export function ComposerPill({
         <span className="w-px shrink-0" />
       )}
     </span>
-  );
-}
-
-/** A pill whose subject is still settling (an upload in flight). */
-export function ComposerPendingPill({
-  label,
-  testId,
-}: {
-  readonly label: ReactNode;
-  readonly testId?: string;
-}) {
-  return (
-    <ComposerPill
-      tone="pending"
-      testId={testId}
-      icon={<Loader2 size={10} className="animate-spin motion-reduce:animate-none" />}
-      label={label}
-    />
   );
 }

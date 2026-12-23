@@ -3,6 +3,7 @@ import { PROVIDER_PRESETS } from '@/lib/config/provider-presets';
 import { parseModelConfig } from '@/lib/server/model-config/openmaic-yml';
 import {
   SlotResolutionError,
+  resolveModelReference,
   resolveSlot,
   type ModelConfigLayer,
 } from '@/lib/server/model-config/resolve-slot';
@@ -34,6 +35,14 @@ slots:
 );
 
 describe('resolveSlot', () => {
+  it('inherits the default chat model for chapter recognition', () => {
+    expect(resolveSlot('material.chapters', [deployment])).toMatchObject({
+      status: 'assigned',
+      resolvedAt: 'llm',
+      capability: 'chat',
+      modelId: 'MiniMax-M3',
+    });
+  });
   it('inherits from the nearest assigned ancestor', () => {
     const outline = resolveSlot('course.outline', [deployment]);
     expect(outline).toMatchObject({
@@ -97,7 +106,7 @@ describe('resolveSlot', () => {
   it('lets the workspace replace a server default at a node and follow the rest', () => {
     const workspace = layer(
       'workspace',
-      'providers:\n  own:\n    preset: deepseek\n    apiKey: k\nslots:\n  course.outline: own:deepseek-v4-flash\n',
+      'providers:\n  own:\n    preset: deepseek\n    apiKey: k\nslots:\n  course.outline: own:deepseek-flash\n',
     );
     const layers = [deployment, workspace];
     expect(resolveSlot('llm', layers)).toMatchObject({ source: 'default', providerId: 'mm' });
@@ -105,7 +114,7 @@ describe('resolveSlot', () => {
       source: 'workspace',
       locked: false,
       providerId: 'own',
-      modelId: 'deepseek-v4-flash',
+      modelId: 'deepseek-flash',
     });
     expect(resolveSlot('course.agents', layers)).toMatchObject({
       resolvedAt: 'llm',
@@ -117,7 +126,7 @@ describe('resolveSlot', () => {
   it('resolves the same whatever order the layers come in', () => {
     const workspace = layer(
       'workspace',
-      'providers:\n  mm:\n    preset: deepseek\n    apiKey: other\n  mv:\n    preset: minimax\n    apiKey: other\nslots:\n  llm: mm:deepseek-v4-pro\n  video: mv:MiniMax-Hailuo-2.3\n',
+      'providers:\n  mm:\n    preset: deepseek\n    apiKey: other\n  mv:\n    preset: minimax\n    apiKey: other\nslots:\n  llm: mm:MiniMax-M3\n  video: mv:MiniMax-Hailuo-2.3\n',
     );
     for (const slot of ['llm', 'video', 'course.content.slide'] as const) {
       expect(resolveSlot(slot, [workspace, deployment])).toEqual(
@@ -307,6 +316,32 @@ describe('resolveSlot', () => {
     expect(resolved).not.toHaveProperty('modelId');
   });
 
+  it('resolves a Firecrawl web search provider from openmaic.yml', () => {
+    const config = parseModelConfig(
+      'providers:\n  fc:\n    preset: firecrawl\n    apiKey: k\nslots:\n  webSearch: fc\n',
+      { env: {} },
+    );
+    const resolved = resolveSlot('webSearch', [{ source: 'deployment', config }]);
+    expect(resolved).toMatchObject({ status: 'assigned', registryId: 'firecrawl', apiKey: 'k' });
+  });
+
+  it('serves web search and web fetch from one Firecrawl provider', () => {
+    const config = parseModelConfig(
+      'providers:\n  fc:\n    preset: firecrawl\n    apiKey: k\n    baseUrl: https://fc.example.com\nslots:\n  webSearch: fc\n  webFetch: fc\n',
+      { env: {} },
+    );
+    const layers = [{ source: 'deployment' as const, config }];
+    for (const slot of ['webSearch', 'webFetch'] as const) {
+      expect(resolveSlot(slot, layers)).toMatchObject({
+        status: 'assigned',
+        providerId: 'fc',
+        registryId: 'firecrawl',
+        apiKey: 'k',
+        baseUrl: 'https://fc.example.com',
+      });
+    }
+  });
+
   it("resolves a provider-only reference to a token plan's own default model", () => {
     const plan = PROVIDER_PRESETS.find(
       (preset) => preset.kind === 'token-plan' && preset.capabilities.video?.defaultModel,
@@ -363,6 +398,17 @@ describe('resolveSlot', () => {
   });
 });
 
+describe('a provider with a retired preset', () => {
+  it('says why it can no longer be used when it is referenced directly', () => {
+    const layers: ModelConfigLayer[] = [
+      { source: 'workspace', config: { providers: { veo: { preset: 'veo', apiKey: 'k' } } } },
+    ];
+    expect(() => resolveModelReference('veo', 'video', layers, { providerOnly: true })).toThrow(
+      'reference: the provider can no longer be used: the Veo video provider was removed because Google shut down its Veo 3.1 preview models on October 22, 2026',
+    );
+  });
+});
+
 describe('resolveSlot with server defaults and locks', () => {
   const providers = `providers:
   mm:
@@ -380,7 +426,7 @@ describe('resolveSlot with server defaults and locks', () => {
     apiKey: k
 slots:
   llm: ds:deepseek-v4-pro
-  course.content.slide: ds:deepseek-v4-flash
+  course.content.slide: ds:deepseek-flash
   video: mv:MiniMax-Hailuo-2.3
 `,
   );
@@ -503,5 +549,168 @@ lock: [course.content]
       source: 'locked',
       locked: true,
     });
+  });
+});
+
+describe('declared context windows', () => {
+  it('attach to the model and fallback a chat slot resolves to', () => {
+    const cfg = layer(
+      'deployment',
+      'providers:\n  local:\n    preset: openai-compatible\n    baseUrl: http://host/v1\n    models: [m1, m2, m3]\n    modelContextWindows:\n      m1: 1000000\n      m3: 50000\nslots:\n  agent:\n    model: local:m1\n    fallback: local:m3\n',
+    );
+    expect(resolveSlot('agent', [cfg])).toMatchObject({
+      modelId: 'm1',
+      declaredContextWindow: 1000000,
+      fallback: { modelId: 'm3', declaredContextWindow: 50000 },
+    });
+    // A model without a declaration carries none.
+    const agent = resolveSlot('agent', [
+      layer(
+        'deployment',
+        'providers:\n  local:\n    preset: openai-compatible\n    baseUrl: http://host/v1\n    models: [m2]\nslots:\n  agent: local:m2\n',
+      ),
+    ]);
+    expect(agent).not.toHaveProperty('declaredContextWindow');
+  });
+
+  it('do not attach outside chat', () => {
+    // A map on a non-chat provider never passes the file's checks; the target
+    // still guards against one a hand-built layer carries.
+    const hand = {
+      source: 'deployment' as const,
+      config: {
+        providers: {
+          mm: {
+            preset: 'minimax',
+            apiKey: 'k',
+            modelContextWindows: { 'speech-2.8-turbo': 1000000 },
+          },
+        },
+        slots: { tts: 'mm:speech-2.8-turbo' },
+      },
+    };
+    expect(resolveSlot('tts', [hand])).not.toHaveProperty('declaredContextWindow');
+  });
+
+  it('ignores Object.prototype keys used as model ids', () => {
+    // A model id that is an inherited property name (e.g. 'constructor') must
+    // not read the prototype function and attach it as declaredContextWindow.
+    const hand = {
+      source: 'deployment' as const,
+      config: {
+        providers: {
+          local: {
+            preset: 'openai-compatible',
+            baseUrl: 'http://host/v1',
+            models: ['constructor'],
+            modelContextWindows: {},
+          },
+        },
+        slots: { agent: 'local:constructor' },
+      },
+    };
+    expect(resolveSlot('agent', [hand])).not.toHaveProperty('declaredContextWindow');
+  });
+});
+
+describe('declared vision', () => {
+  it('attaches to the model and fallback a chat slot resolves to', () => {
+    const cfg = layer(
+      'deployment',
+      'providers:\n  local:\n    preset: openai-compatible\n    baseUrl: http://host/v1\n    models:\n      - id: m1\n        vision: true\n      - m2\n      - id: m3\n        vision: true\nslots:\n  agent:\n    model: local:m1\n    fallback: local:m3\n',
+    );
+    expect(resolveSlot('agent', [cfg])).toMatchObject({
+      modelId: 'm1',
+      declaredVision: true,
+      fallback: { modelId: 'm3', declaredVision: true },
+    });
+    const plain = resolveSlot('agent', [
+      layer(
+        'deployment',
+        'providers:\n  local:\n    preset: openai-compatible\n    baseUrl: http://host/v1\n    models: [m2]\nslots:\n  agent: local:m2\n',
+      ),
+    ]);
+    expect(plain).not.toHaveProperty('declaredVision');
+  });
+
+  it('does not attach outside chat and ignores Object.prototype keys', () => {
+    const nonChat = {
+      source: 'deployment' as const,
+      config: {
+        providers: {
+          mm: {
+            preset: 'minimax',
+            apiKey: 'k',
+            modelVision: { 'speech-2.8-turbo': true },
+          },
+        },
+        slots: { tts: 'mm:speech-2.8-turbo' },
+      },
+    };
+    expect(resolveSlot('tts', [nonChat])).not.toHaveProperty('declaredVision');
+
+    const protoKey = {
+      source: 'deployment' as const,
+      config: {
+        providers: {
+          local: {
+            preset: 'openai-compatible',
+            baseUrl: 'http://host/v1',
+            models: ['constructor'],
+            modelVision: {},
+          },
+        },
+        slots: { agent: 'local:constructor' },
+      },
+    };
+    expect(resolveSlot('agent', [protoKey])).not.toHaveProperty('declaredVision');
+  });
+});
+
+describe('international token plans', () => {
+  it.each([
+    [
+      'minimax-intl',
+      'llm: p:MiniMax-M3\n  image: p:image-01\n  video: p:MiniMax-Hailuo-2.3\n  tts: p:speech-2.8-turbo\n  webSearch: p',
+      {
+        llm: 'https://api.minimax.io/anthropic/v1',
+        image: 'https://api.minimax.io',
+        video: 'https://api.minimax.io',
+        tts: 'https://api.minimax.io',
+        webSearch: 'https://api.minimax.io',
+      },
+    ],
+    [
+      'kimi-intl',
+      'llm: p:kimi-for-coding\n  webSearch: p\n  webFetch: p',
+      {
+        llm: 'https://api.kimi.ai/coding/v1',
+        webSearch: 'https://api.kimi.ai/coding/v1',
+        webFetch: 'https://api.kimi.ai/coding/v1',
+      },
+    ],
+    [
+      'xiaomi-intl',
+      'llm: p:mimo-v2.6-pro\n  tts: p:mimo-v2.5-tts\n  asr: p:mimo-v2.5-asr',
+      {
+        llm: 'https://token-plan-sgp.xiaomimimo.com/v1',
+        tts: 'https://token-plan-sgp.xiaomimimo.com/v1',
+        asr: 'https://token-plan-sgp.xiaomimimo.com/v1',
+      },
+    ],
+  ] as const)('resolves every %s slot to the international endpoint', (preset, slots, expected) => {
+    const workspace = layer(
+      'workspace',
+      `providers:\n  p:\n    preset: ${preset}\n    apiKey: \${KEY}\nslots:\n  ${slots}\n`,
+    );
+    for (const [slot, baseUrl] of Object.entries(expected)) {
+      expect(
+        resolveSlot(slot as Parameters<typeof resolveSlot>[0], [workspace]),
+        slot,
+      ).toMatchObject({
+        status: 'assigned',
+        baseUrl,
+      });
+    }
   });
 });

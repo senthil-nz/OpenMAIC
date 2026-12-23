@@ -56,7 +56,8 @@ export const API_RULES: readonly Rule[] = [
   { methods: READ, path: /^\/api\/stages\/[^/]+\/status$/, needs: 'public' },
   {
     methods: READ,
-    path: /^\/api\/stages\/[^/]+(\/(manifest|scenes|freshness))?$/,
+    // `roster` since the v1.7.1 sync (#8): who teaches the course.
+    path: /^\/api\/stages\/[^/]+(\/(manifest|scenes|freshness|roster))?$/,
     needs: 'course',
   },
   { methods: READ, path: /^\/api\/stage-meta\/[^/]+$/, needs: 'course' },

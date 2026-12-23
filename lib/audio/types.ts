@@ -70,6 +70,8 @@
  *    providerElevenLabsTTS: 'ElevenLabs TTS' / 'ElevenLabs Text-to-Speech'
  */
 
+import type { VoiceDesign } from '@/lib/audio/voice-design';
+
 // ============================================================================
 // TTS (Text-to-Speech) Types
 // ============================================================================
@@ -89,6 +91,8 @@ export type BuiltInTTSProviderId =
   | 'doubao-tts'
   | 'elevenlabs-tts'
   | 'minimax-tts'
+  | 'xiaomi-tts'
+  | 'deepseek-tts'
   | 'google-tts'
   | 'lemonade-tts'
   | 'browser-native-tts';
@@ -116,6 +120,19 @@ export interface TTSProviderConfig {
   id: TTSProviderId;
   name: string;
   requiresApiKey: boolean;
+  /** The provider can list cloud voices when the caller supplies the account. */
+  supportsAccountVoices?: boolean;
+  /** The provider's paginated account voice listing includes every playable saved voice. */
+  accountVoiceCatalogueComplete?: boolean;
+  /** Explicit deployment or workspace `voices` catalogues exclude locally saved clones. */
+  configuredCatalogueExcludesSavedVoices?: boolean;
+  /**
+   * Preserve deployment-scoped roster bindings that cannot be rediscovered from a personal
+   * catalogue or recognized by voice-ID prefix, unless an explicit `voices` list restricts them.
+   */
+  allowUnverifiedDeploymentRosterVoices?: boolean;
+  /** Retry a rejected voice when workspace settings are reloaded, even if masked credentials look identical. */
+  scopeVoiceRejectionsToSettings?: boolean;
   defaultBaseUrl?: string;
   icon?: string;
   /**
@@ -140,6 +157,12 @@ export interface TTSProviderConfig {
   defaultModelId: string;
   voices: TTSVoiceInfo[];
   supportedFormats: string[]; // ['mp3', 'wav', 'opus', etc.]
+  /**
+   * The request path under `defaultBaseUrl` the provider posts to, shown in
+   * the settings request-URL hint. Omitted when there is no single fixed
+   * path.
+   */
+  endpointPath?: string;
   speedRange?: {
     min: number;
     max: number;
@@ -153,18 +176,36 @@ export interface TTSProviderConfig {
   supportsSpeed?: boolean;
 }
 
+/** A speaking agent, as a provider that designs voices may read it. */
+export interface TTSSpeaker {
+  name?: string;
+  role?: string;
+  persona?: string;
+  voiceDesign?: VoiceDesign;
+}
+
 /**
  * TTS Model Configuration for API calls
  */
 export interface TTSModelConfig {
+  /** Recover one timed-out connection when synthesizing a resumable narration segment. */
+  retryConnectTimeout?: boolean;
   providerId: TTSProviderId;
   modelId?: string;
   apiKey?: string;
   baseUrl?: string;
   voice: string;
+  /** Provider-local ordinary voices, resolved from stored server configuration. */
+  voices?: ConfiguredTTSVoice[];
   speed?: number;
   format?: string;
   providerOptions?: Record<string, unknown>;
+  /**
+   * Who is speaking, for a provider that designs a voice from a description
+   * when no voice of its own was chosen. The browser sends that description in
+   * `providerOptions`; a server-side caller passes the speaker instead.
+   */
+  speaker?: TTSSpeaker;
   /**
    * Cancel the provider request(s) when this signal aborts. The agent runtime
    * threads the session cancel signal here so an in-flight synthesis fetch is
@@ -206,7 +247,9 @@ export type BuiltInASRProviderId =
   | 'qwen-asr'
   | 'funasr-asr'
   | 'lemonade-asr'
-  | 'azure-asr';
+  | 'azure-asr'
+  | 'xiaomi-asr'
+  | 'deepseek-asr';
 
 export type ASRProviderId = BuiltInASRProviderId | `custom-asr-${string}`;
 
@@ -223,6 +266,19 @@ export interface ASRProviderConfig {
   defaultModelId: string;
   supportedLanguages: string[];
   supportedFormats: string[];
+  /**
+   * The request path under `defaultBaseUrl` the provider posts to, shown in
+   * the settings request-URL hint. Omitted when there is no single fixed
+   * path.
+   */
+  endpointPath?: string;
+  /**
+   * The maximum ASR chunk duration (seconds) for server-side material
+   * extraction. Providers without a limit omit this and use the generic
+   * default. A provider whose input cap is a base64-encoded payload (e.g.
+   * Xiaomi MiMo's 10 MB input_audio limit) declares a lower bound here.
+   */
+  maxChunkSeconds?: number;
 }
 
 /**
@@ -251,4 +307,18 @@ export function isCustomTTSProvider(id: string): boolean {
 /** Returns true if the provider ID is a user-defined custom ASR provider. */
 export function isCustomASRProvider(id: string): boolean {
   return typeof id === 'string' && id.startsWith('custom-asr-');
+}
+
+/** A provider-local voice catalogue configured by the deployment. */
+export interface ConfiguredTTSVoice {
+  id: string;
+  name: string;
+  language?: string;
+  gender?: 'male' | 'female' | 'neutral';
+}
+
+export interface AccountVoice extends ConfiguredTTSVoice {
+  kind: 'system' | 'clone' | 'designed';
+  /** A provider can restrict deletion further than the account or voice kind. */
+  canDeleteRemote?: boolean;
 }

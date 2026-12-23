@@ -1,10 +1,16 @@
 import type { AgentConfig } from '@/lib/orchestration/registry/types';
+import type { PPTShapeElement } from '@openmaic/dsl';
 import { BrowserRuntimeStore, RuntimeAppendConflictError } from '@openmaic/storage';
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
 import { describe, expect, it, vi } from 'vitest';
 
+import { summarizeDirectorElement } from '@/lib/chat/pi/director-tail-state';
+import {
+  createChildTailStateTransform,
+  summarizeChildElement,
+} from '@/lib/chat/pi/child-tail-state';
 import { buildNativeWhiteboardTools } from '@/lib/chat/pi/tools/native-whiteboard';
-import { settleWhiteboardVisibility } from '@/lib/chat/pi/whiteboard-visibility';
+import { createNativeWhiteboardObservation } from '@/lib/chat/pi/whiteboard-observation';
 import { APP_RUNTIME_PAYLOAD_VALIDATORS } from '@/lib/runtime/payload-validators';
 import {
   createWhiteboardRuntimeService,
@@ -45,20 +51,26 @@ const teacher: AgentConfig = {
   isDefault: true,
 };
 
+/** Tools whose model last saw the board at `observedLastSeq` (an empty stage by default). */
 function build(
   service: WhiteboardRuntimeService,
   send: Parameters<typeof buildNativeWhiteboardTools>[0]['send'] = vi.fn(async () => {}),
+  observedLastSeq: number | null = null,
 ) {
+  const observation = createNativeWhiteboardObservation();
+  observation.startRequest(observedLastSeq);
   return {
     send,
+    observation,
     tools: buildNativeWhiteboardTools({
       agent: teacher,
       messageId: 'message-1',
       send,
       service,
       stageId: 'stage-1',
-      learnerKey: 'learner-1',
+      requestStartWhiteboardOpen: true,
       requestStartManualVisibilityRevision: 3,
+      observation,
     }),
   };
 }
@@ -115,8 +127,9 @@ describe('Native RuntimeStore whiteboard tools', () => {
       send: vi.fn(),
       service: service(),
       stageId: 'stage-1',
-      learnerKey: 'learner-1',
+      requestStartWhiteboardOpen: true,
       requestStartManualVisibilityRevision: 0,
+      observation: createNativeWhiteboardObservation(),
     });
     expect(readOnly).toEqual([]);
   });
@@ -128,8 +141,9 @@ describe('Native RuntimeStore whiteboard tools', () => {
       send: vi.fn(),
       service: service(),
       stageId: 'stage-1',
-      learnerKey: 'learner-1',
+      requestStartWhiteboardOpen: true,
       requestStartManualVisibilityRevision: 0,
+      observation: createNativeWhiteboardObservation(),
     });
 
     expect(tools.map((tool) => tool.name)).toEqual(['wb_read', 'wb_open', 'wb_delete', 'wb_close']);
@@ -148,7 +162,7 @@ describe('Native RuntimeStore whiteboard tools', () => {
   });
 
   it.each([null, 0] as const)(
-    'returns nextMutation.expectedLastSeq=%s without falsy coercion and keeps closed visibility non-blocking',
+    'reads lastSeq=%s without falsy coercion, reports it for the next request, and keeps closed visibility non-blocking',
     async (lastSeq) => {
       const runtime = service({
         read: vi.fn(async () => ({
@@ -165,81 +179,67 @@ describe('Native RuntimeStore whiteboard tools', () => {
           lastSeq,
         })),
       });
-      const send = vi.fn(async (event) => {
-        if (event.type === 'whiteboard' && event.data.kind === 'visibility_query') {
-          settleWhiteboardVisibility({
-            queryId: event.data.queryId,
-            stageId: event.data.stageId,
-            learnerKey: 'learner-1',
-            visibility: 'closed',
-          });
-        }
-      });
-      const read = build(runtime, send).tools.find((tool) => tool.name === 'wb_read')!;
-      const expectedLastSeqInstruction =
-        lastSeq === null
-          ? 'Set expectedLastSeq to JSON null exactly.'
-          : `Set expectedLastSeq to the JSON number ${lastSeq} exactly; do not use null.`;
+      const send = vi.fn(async () => {});
+      const observation = createNativeWhiteboardObservation();
+      const read = buildNativeWhiteboardTools({
+        agent: teacher,
+        messageId: 'message-1',
+        send,
+        service: runtime,
+        stageId: 'stage-1',
+        requestStartWhiteboardOpen: false,
+        requestStartManualVisibilityRevision: 3,
+        observation,
+      }).find((tool) => tool.name === 'wb_read')!;
       const result = await read.execute('read-1', {});
+      expect(send).not.toHaveBeenCalled();
 
+      // The read reaches the model with its next request, not the calls already planned.
+      expect(observation.lastSeq()).toBeUndefined();
+      observation.startRequest(undefined);
+      expect(observation.lastSeq()).toBe(lastSeq);
       expect(result).toMatchObject({
         details: {
           durable: { lastSeq },
-          presentation: { visibility: 'closed' },
-          nextMutation: {
-            expectedLastSeq: lastSeq,
-            expectedLastSeqInstruction,
+          presentation: {
+            source: 'request_start_snapshot',
+            visibility: 'closed',
             drawingAllowedWhenVisibilityClosed: true,
           },
         },
       });
-      expect(result.content).toEqual([
-        expect.objectContaining({
-          type: 'text',
-          text: expect.stringContaining(expectedLastSeqInstruction),
-        }),
-      ]);
+      expect(result.details).not.toHaveProperty('nextMutation');
     },
   );
 
-  it('rejects Legacy draw arguments that omit expectedLastSeq or add elementId', () => {
-    const draw = build(service()).tools.find((tool) => tool.name === 'wb_draw_text')!;
-    const expectedLastSeqSchema = (
-      draw.parameters as {
-        properties?: {
-          expectedLastSeq?: { type?: string[]; minimum?: number; description?: string };
-        };
-      }
-    ).properties?.expectedLastSeq;
-
-    expect(expectedLastSeqSchema).toMatchObject({ type: ['integer', 'null'], minimum: 0 });
-    expect(expectedLastSeqSchema?.description).toContain(
-      'Copy nextMutation.expectedLastSeq exactly',
+  it('keeps the board version out of every model-facing schema and rejects it as an argument', () => {
+    const tools = build(service()).tools;
+    expect(JSON.stringify(tools.map((tool) => tool.parameters))).not.toContain('expectedLastSeq');
+    expect(JSON.stringify(tools.map((tool) => tool.description))).not.toMatch(
+      /expectedLastSeq|nextMutation/u,
     );
 
-    const zeroSeq = { expectedLastSeq: 0, content: 'Runtime authority', x: 10, y: 20 };
-    const nullSeq = { expectedLastSeq: null, content: 'Runtime authority', x: 10, y: 20 };
-    expect(draw.prepareArguments?.(zeroSeq)).toBe(zeroSeq);
-    expect(draw.prepareArguments?.(nullSeq)).toBe(nullSeq);
-
-    expect(() => draw.prepareArguments?.({ content: 'Runtime authority', x: 10, y: 20 })).toThrow(
-      'Native whiteboard arguments must match the strict schema.',
-    );
-    expect(() =>
-      draw.prepareArguments?.({
-        expectedLastSeq: null,
-        content: 'Runtime authority',
-        x: 10,
-        y: 20,
-        elementId: 'legacy-element',
-      }),
-    ).toThrow('Native whiteboard arguments must match the strict schema.');
+    const draw = tools.find((tool) => tool.name === 'wb_draw_text')!;
+    const valid = { content: 'Runtime authority', x: 10, y: 20 };
+    expect(draw.prepareArguments?.(valid)).toBe(valid);
+    for (const extra of [{ expectedLastSeq: 0 }, { expectedLastSeq: null }, { elementId: 'x' }]) {
+      expect(() => draw.prepareArguments?.({ ...valid, ...extra })).toThrow(
+        'Native whiteboard arguments must match the strict schema.',
+      );
+    }
   });
 
-  it('keeps expectedLastSeq required and host-owned identity across every additive schema', () => {
+  it('keeps host-owned identity across every additive schema', () => {
     const tools = build(service()).tools;
     const samples: Record<string, Record<string, unknown>> = {
-      wb_draw_shape: { shape: 'rectangle', x: 1, y: 2, width: 30, height: 40 },
+      wb_draw_shape: {
+        path: 'M0 0 H1 V1 H0 Z',
+        viewBox: [1, 1],
+        x: 1,
+        y: 2,
+        width: 30,
+        height: 40,
+      },
       wb_draw_chart: {
         chartType: 'bar',
         x: 1,
@@ -256,16 +256,10 @@ describe('Native RuntimeStore whiteboard tools', () => {
 
     for (const [name, sample] of Object.entries(samples)) {
       const tool = tools.find((candidate) => candidate.name === name)!;
-      expect(
-        (tool.parameters as { properties?: { expectedLastSeq?: { description?: string } } })
-          .properties?.expectedLastSeq?.description,
-      ).toContain('Copy nextMutation.expectedLastSeq exactly');
-      expect(() => tool.prepareArguments?.(sample)).toThrow('strict schema');
-      expect(() =>
-        tool.prepareArguments?.({ ...sample, expectedLastSeq: null, elementId: 'model-owned' }),
-      ).toThrow('strict schema');
-      const valid = { ...sample, expectedLastSeq: null };
-      expect(tool.prepareArguments?.(valid)).toBe(valid);
+      expect(() => tool.prepareArguments?.({ ...sample, elementId: 'model-owned' })).toThrow(
+        'strict schema',
+      );
+      expect(tool.prepareArguments?.(sample)).toBe(sample);
     }
   });
 
@@ -274,7 +268,6 @@ describe('Native RuntimeStore whiteboard tools', () => {
     const { tools, send } = build(runtime);
     const draw = tools.find((tool) => tool.name === 'wb_draw_text')!;
     const params = {
-      expectedLastSeq: null,
       content: '<unsafe> original ',
       x: 40,
       y: 50,
@@ -285,6 +278,7 @@ describe('Native RuntimeStore whiteboard tools', () => {
     };
 
     expect(draw.prepareArguments?.(params)).toBe(params);
+    expect(() => draw.prepareArguments?.({ ...params, newPage: true })).toThrow('strict schema');
     const result = await draw.execute('draw-1', params);
 
     expect(runtime.append).toHaveBeenCalledWith({
@@ -312,6 +306,7 @@ describe('Native RuntimeStore whiteboard tools', () => {
     expect(send).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'action' }));
     expect(result).toMatchObject({
       details: {
+        operationId: vi.mocked(runtime.append).mock.calls[0]![0].payload.operationId,
         committedSeq: 0,
         lastSeq: 0,
         replayed: false,
@@ -325,7 +320,6 @@ describe('Native RuntimeStore whiteboard tools', () => {
     const runtime = service();
     const draw = build(runtime).tools.find((tool) => tool.name === 'wb_draw_text')!;
     const params = {
-      expectedLastSeq: null,
       content: 'stable identity',
       x: 10,
       y: 20,
@@ -346,11 +340,12 @@ describe('Native RuntimeStore whiteboard tools', () => {
     });
   });
 
-  it('commits every remaining additive draw type through the existing element_added contract', async () => {
+  it('preserves mixed elements across custom shape draws, rejection, reopen and replay', async () => {
     vi.stubGlobal('IDBKeyRange', IDBKeyRange);
     try {
+      const indexedDB = new IDBFactory();
       const store = new BrowserRuntimeStore({
-        indexedDB: new IDBFactory(),
+        indexedDB,
         payloadValidators: APP_RUNTIME_PAYLOAD_VALIDATORS,
       });
       const runtime = createWhiteboardRuntimeService({
@@ -363,7 +358,8 @@ describe('Native RuntimeStore whiteboard tools', () => {
         {
           name: 'wb_draw_shape',
           params: {
-            shape: 'circle',
+            path: 'M1 0 A1 1 0 1 1 1 2 A1 1 0 1 1 1 0 Z',
+            viewBox: [2, 2],
             x: 40,
             y: 50,
             width: 120,
@@ -423,10 +419,8 @@ describe('Native RuntimeStore whiteboard tools', () => {
       for (let index = 0; index < draws.length; index += 1) {
         const draw = draws[index]!;
         const tool = tools.find((candidate) => candidate.name === draw.name)!;
-        const params = {
-          ...draw.params,
-          expectedLastSeq: index === 0 ? null : index - 1,
-        };
+        // Each draw builds on the previous own commit without a model-supplied version.
+        const params = draw.params;
         expect(tool.prepareArguments?.(params)).toBe(params);
         await expect(tool.execute(`draw-${draw.name}`, params)).resolves.toMatchObject({
           details: {
@@ -447,8 +441,8 @@ describe('Native RuntimeStore whiteboard tools', () => {
           top: 50,
           width: 120,
           height: 120,
-          viewBox: [1000, 1000],
-          path: 'M 500 0 A 500 500 0 1 1 499 0 Z',
+          viewBox: [2, 2],
+          path: 'M1 0 A1 1 0 1 1 1 2 A1 1 0 1 1 1 0 Z',
           fill: '#123456',
           fixedRatio: false,
         }),
@@ -531,6 +525,72 @@ describe('Native RuntimeStore whiteboard tools', () => {
         expect.stringMatching(/^native-wb-code-line:[0-9a-f]{64}:0$/u),
         expect.stringMatching(/^native-wb-code-line:[0-9a-f]{64}:1$/u),
       ]);
+
+      const shape = tools.find((tool) => tool.name === 'wb_draw_shape')!;
+      const custom = {
+        path: 'M0 0 L4 0 L0 3 Z',
+        viewBox: [4, 3],
+        x: 50,
+        y: 80,
+        width: 120,
+        height: 90,
+        rotate: 12.5,
+        fillColor: '#5b9bd5',
+      };
+      await expect(shape.execute('mixed-custom', custom)).resolves.toMatchObject({
+        details: { committedSeq: 6, replayed: false },
+      });
+      await expect(
+        tools
+          .find((tool) => tool.name === 'wb_draw_text')!
+          .execute('mixed-label', {
+            content: 'Preserve the formula, line, chart, table and code.',
+            x: 50,
+            y: 190,
+          }),
+      ).resolves.toMatchObject({ details: { committedSeq: 7 } });
+      await expect(
+        shape.execute('mixed-curve', {
+          ...custom,
+          path: 'M0 1 C1 0 2 0 3 1',
+          viewBox: [3, 1],
+          fillColor: 'transparent',
+          stroke: { color: '#333333', width: 2, style: 'dashed' },
+        }),
+      ).resolves.toMatchObject({ details: { committedSeq: 8 } });
+
+      const mixed = await runtime.read('stage-1');
+      expect(mixed.whiteboard?.elements.slice(0, draws.length)).toEqual(state.whiteboard?.elements);
+      expect(mixed.whiteboard?.elements.map((element) => element.type)).toEqual([
+        'shape',
+        'chart',
+        'latex',
+        'table',
+        'line',
+        'code',
+        'shape',
+        'text',
+        'shape',
+      ]);
+      await expect(
+        shape.execute('mixed-invalid', { ...custom, path: 'M0 0 Z1 1' }),
+      ).resolves.toMatchObject({ isError: true, details: { code: 'INVALID_WHITEBOARD_SHAPE' } });
+      await expect(shape.execute('mixed-custom', custom)).resolves.toMatchObject({
+        details: { committedSeq: 6, lastSeq: 8, replayed: true },
+      });
+      await expect(runtime.read('stage-1')).resolves.toEqual(mixed);
+
+      const reopened = createWhiteboardRuntimeService({
+        store: new BrowserRuntimeStore({
+          indexedDB,
+          payloadValidators: APP_RUNTIME_PAYLOAD_VALIDATORS,
+        }),
+        resolveLearnerKey: () => 'learner-1',
+        withMaintenanceLock: (work) => work(),
+      });
+      await expect(reopened.read('stage-1')).resolves.toEqual(mixed);
+      const sessions = await store.listSessions('stage-1', 'learner-1');
+      await expect(store.listRecords(sessions[0]!.id)).resolves.toHaveLength(9);
     } finally {
       vi.unstubAllGlobals();
     }
@@ -541,7 +601,6 @@ describe('Native RuntimeStore whiteboard tools', () => {
     const table = build(runtime).tools.find((tool) => tool.name === 'wb_draw_table')!;
     expect(() =>
       table.prepareArguments?.({
-        expectedLastSeq: null,
         x: 1,
         y: 2,
         width: 300,
@@ -551,7 +610,6 @@ describe('Native RuntimeStore whiteboard tools', () => {
     ).toThrow('strict schema');
     expect(() =>
       table.prepareArguments?.({
-        expectedLastSeq: null,
         x: 1,
         y: 2,
         width: 300,
@@ -578,7 +636,6 @@ describe('Native RuntimeStore whiteboard tools', () => {
     expect(Array.isArray(points?.items)).toBe(false);
     expect(() =>
       line.prepareArguments?.({
-        expectedLastSeq: null,
         startX: 0,
         startY: 0,
         endX: 100,
@@ -596,13 +653,16 @@ describe('Native RuntimeStore whiteboard tools', () => {
 
     expect(() =>
       line.prepareArguments?.({
-        expectedLastSeq: null,
         startX: 12,
         startY: 34,
         endX: 12,
         endY: 34,
       }),
-    ).toThrow('distinct start and end points');
+    ).toThrow(
+      new Error(
+        'wb_draw_line requires distinct start and end points. Change an endpoint or skip this line.',
+      ),
+    );
     expect(runtime.append).not.toHaveBeenCalled();
     expect(harness.send).not.toHaveBeenCalled();
   });
@@ -614,7 +674,6 @@ describe('Native RuntimeStore whiteboard tools', () => {
 
     expect(() =>
       drawCode.prepareArguments?.({
-        expectedLastSeq: null,
         language: 'python',
         code,
         x: 1,
@@ -629,7 +688,6 @@ describe('Native RuntimeStore whiteboard tools', () => {
     const runtime = service();
     const chart = build(runtime).tools.find((tool) => tool.name === 'wb_draw_chart')!;
     const base = {
-      expectedLastSeq: null,
       chartType: 'bar',
       x: 1,
       y: 2,
@@ -655,20 +713,135 @@ describe('Native RuntimeStore whiteboard tools', () => {
     expect(runtime.append).not.toHaveBeenCalled();
   });
 
-  it('describes the existing bar and column orientation in the chart schema', () => {
+  it('rejects incomplete or extra scatter series before append and preserves zero coordinates', async () => {
+    const runtime = service();
+    const chart = build(runtime).tools.find((tool) => tool.name === 'wb_draw_chart')!;
+    const scatter = (series: number[][]) => ({
+      chartType: 'scatter',
+      x: 1,
+      y: 2,
+      width: 300,
+      height: 200,
+      data: { labels: ['A', 'B', 'C'], legends: ['X', 'Y'], series },
+    });
+
+    expect(() => chart.prepareArguments?.(scatter([[1, 2, 3]]))).toThrow('exactly two series');
+    expect(() => chart.prepareArguments?.(scatter([[1], [2], [3]]))).toThrow('exactly two series');
+    expect(() =>
+      chart.prepareArguments?.(
+        scatter([
+          [1, 2, 3],
+          [4, 5],
+        ]),
+      ),
+    ).toThrow('missing Y at point 3');
+    expect(() => chart.prepareArguments?.(scatter([[1], [4, 5]]))).toThrow('missing X at point 2');
+    expect(runtime.append).not.toHaveBeenCalled();
+
+    const params = scatter([
+      [0, 2, 3],
+      [4, 0, 6],
+    ]);
+    expect(chart.prepareArguments?.(params)).toEqual(params);
+    await expect(chart.execute('scatter', params)).resolves.toMatchObject({
+      details: { affected: { element: { chartType: 'scatter', data: params.data } } },
+    });
+  });
+
+  it('describes bar and column orientation and scatter coordinates in the chart schema', () => {
     const runtime = service();
     const chart = build(runtime).tools.find((tool) => tool.name === 'wb_draw_chart')!;
 
-    expect(JSON.stringify(chart.parameters)).toContain(
+    const schema = JSON.stringify(chart.parameters);
+    expect(schema).toContain(
       'Use bar for vertical bars with category labels on the x-axis. Use column for horizontal bars with category labels on the y-axis.',
     );
+    expect(schema).toContain(
+      'For scatter, provide exactly two equal-length arrays (series[0] for X, series[1] for Y).',
+    );
+  });
+
+  it.each([
+    [4, 2, 180],
+    [11, 0, 396],
+    [11, 1, 397],
+    [11, 2, 398],
+    [11, 4, 400],
+    [11, 6, 424],
+  ])(
+    'estimates the minimum table height for %i rows and %ipx borders',
+    async (rows, border, expected) => {
+      const table = build(service()).tools.find((tool) => tool.name === 'wb_draw_table')!;
+      const result = await table.execute('table-height', {
+        x: 100,
+        y: 160,
+        width: 720,
+        height: 180,
+        outline: { width: border, style: 'solid', color: '#000000' },
+        data: Array.from({ length: rows }, () => ['A', 'B']),
+      });
+      expect(result.details).toMatchObject({
+        affected: { element: { height: 180 }, estimatedContent: { height: expected } },
+      });
+    },
+  );
+
+  it('reports intersecting text bounds without moving the table or flagging touching edges', async () => {
+    vi.stubGlobal('IDBKeyRange', IDBKeyRange);
+    try {
+      const store = new BrowserRuntimeStore({
+        indexedDB: new IDBFactory(),
+        payloadValidators: APP_RUNTIME_PAYLOAD_VALIDATORS,
+      });
+      const runtime = createWhiteboardRuntimeService({
+        store,
+        resolveLearnerKey: () => 'learner-1',
+        withMaintenanceLock: (work) => work(),
+      });
+      const { tools } = build(runtime);
+      const text = tools.find((tool) => tool.name === 'wb_draw_text')!;
+      const table = tools.find((tool) => tool.name === 'wb_draw_table')!;
+      await text.execute('old', { x: 110, y: 380, width: 380, height: 40, content: 'Old note' });
+      await text.execute('edge', { x: 820, y: 380, width: 100, height: 40, content: 'Adjacent' });
+      const params = {
+        x: 100,
+        y: 160,
+        width: 720,
+        height: 180,
+        data: Array.from({ length: 11 }, () => ['A', 'B']),
+      };
+      const result = await table.execute('long', params);
+      const elements = (await runtime.read('stage-1')).whiteboard!.elements;
+      expect(elements).toHaveLength(3);
+      const saved = elements[2]!;
+      expect(saved).toMatchObject({ type: 'table', left: 100, top: 160, height: 180 });
+      expect(summarizeDirectorElement(saved).height).toBe(180);
+      expect(summarizeChildElement(saved).height).toBe(180);
+      expect(result.details).toMatchObject({
+        affected: {
+          element: saved,
+          estimatedContent: { height: 398 },
+          intersectingTextIds: [elements[0]!.id],
+        },
+      });
+      expect(result.content).toEqual([
+        { type: 'text', text: expect.stringContaining('intersectingTextIds') },
+      ]);
+      await expect(table.execute('long', params)).resolves.toMatchObject({
+        details: { replayed: true, committedSeq: 2 },
+      });
+      const clear = await table.execute('separate', { ...params, x: 490, width: 320 });
+      expect(clear.details).toMatchObject({ affected: { element: { left: 490 } } });
+      expect(clear.details).not.toHaveProperty('affected.intersectingTextIds');
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('escapes model-authored table text before committing it', async () => {
     const runtime = service();
     const table = build(runtime).tools.find((tool) => tool.name === 'wb_draw_table')!;
     const params = {
-      expectedLastSeq: null,
       x: 1,
       y: 2,
       width: 300,
@@ -707,7 +880,6 @@ describe('Native RuntimeStore whiteboard tools', () => {
       });
       const draw = build(runtime).tools.find((tool) => tool.name === 'wb_draw_text')!;
       const params = {
-        expectedLastSeq: null,
         content: 'one logical draw',
         x: 10,
         y: 20,
@@ -756,7 +928,7 @@ describe('Native RuntimeStore whiteboard tools', () => {
         withMaintenanceLock: (work) => work(),
       });
       const draw = build(runtime).tools.find((tool) => tool.name === testCase.name)!;
-      const params = { ...testCase.params, expectedLastSeq: null };
+      const params = { ...testCase.params };
 
       await expect(draw.execute('same-nested-tool-call', params)).resolves.toMatchObject({
         details: { committedSeq: 0, replayed: false, dispatchedAction: true },
@@ -798,54 +970,47 @@ describe('Native RuntimeStore whiteboard tools', () => {
     });
     expect((editTool.parameters as { anyOf?: unknown[] }).anyOf).toHaveLength(4);
 
-    const validDelete = { expectedLastSeq: 0, elementId: 'element-1' };
-    const validClear = { expectedLastSeq: 0 };
+    const validDelete = { elementId: 'element-1' };
+    const validClear = {};
     expect(deleteTool.prepareArguments?.(validDelete)).toBe(validDelete);
     expect(clearTool.prepareArguments?.(validClear)).toBe(validClear);
 
     const validEdits = [
       {
-        expectedLastSeq: 0,
         elementId: 'code-1',
         operation: 'insert_after',
         lineId: 'L1',
         content: '\n',
       },
       {
-        expectedLastSeq: 0,
         elementId: 'code-1',
         operation: 'insert_before',
         lineId: 'L1',
         content: 'before',
       },
       {
-        expectedLastSeq: 0,
         elementId: 'code-1',
         operation: 'delete_lines',
         lineIds: ['L1'],
       },
       {
-        expectedLastSeq: 0,
         elementId: 'code-1',
         operation: 'replace_lines',
         lineIds: ['L1'],
         content: 'replacement',
       },
       {
-        expectedLastSeq: 0,
         elementId: 'code-1',
         operation: 'insert_after',
         lineId: '',
         content: 'after legacy empty ID',
       },
       {
-        expectedLastSeq: 0,
         elementId: 'code-1',
         operation: 'delete_lines',
         lineIds: [''],
       },
       {
-        expectedLastSeq: 0,
         elementId: 'code-1',
         operation: 'replace_lines',
         lineIds: [''],
@@ -855,12 +1020,12 @@ describe('Native RuntimeStore whiteboard tools', () => {
     for (const edit of validEdits) expect(editTool.prepareArguments?.(edit)).toBe(edit);
 
     for (const invalid of [
-      { elementId: 'element-1' },
+      { expectedLastSeq: 0, elementId: 'element-1' },
+      { expectedLastSeq: null, elementId: 'element-1' },
       { ...validDelete, boardId: 'model-board' },
       { ...validDelete, element: { id: 'model-element' } },
-      { expectedLastSeq: 0, stageId: 'model-stage' },
+      { stageId: 'model-stage' },
       {
-        expectedLastSeq: 0,
         elementId: 'code-1',
         operation: 'insert_after',
         lineId: 'L1',
@@ -868,27 +1033,23 @@ describe('Native RuntimeStore whiteboard tools', () => {
         content: 'x',
       },
       {
-        expectedLastSeq: 0,
         elementId: 'code-1',
         operation: 'delete_lines',
         lineIds: ['L1', 'L1'],
       },
       {
-        expectedLastSeq: 0,
         elementId: 'code-1',
         operation: 'delete_lines',
         lineIds: ['L1'],
         content: 'irrelevant',
       },
       {
-        expectedLastSeq: 0,
         elementId: 'code-1',
         operation: 'replace_lines',
         lineIds: ['L1'],
         content: '',
       },
       {
-        expectedLastSeq: 0,
         elementId: 'code-1\n',
         operation: 'delete_lines',
         lineIds: ['L1'],
@@ -897,6 +1058,7 @@ describe('Native RuntimeStore whiteboard tools', () => {
       const tool = Object.hasOwn(invalid, 'operation') ? editTool : deleteTool;
       expect(() => tool.prepareArguments?.(invalid)).toThrow('strict schema');
     }
+    expect(() => clearTool.prepareArguments?.({ expectedLastSeq: 0 })).toThrow('strict schema');
     expect(runtime.append).not.toHaveBeenCalled();
   });
 
@@ -952,10 +1114,9 @@ describe('Native RuntimeStore whiteboard tools', () => {
         },
       });
 
-      const edit = build(runtime).tools.find((tool) => tool.name === 'wb_edit_code')!;
+      const edit = build(runtime, undefined, 0).tools.find((tool) => tool.name === 'wb_edit_code')!;
       await expect(
         edit.execute('edit-after-empty-line-id', {
-          expectedLastSeq: 0,
           elementId: 'legacy-code',
           operation: 'insert_after',
           lineId: '',
@@ -987,7 +1148,6 @@ describe('Native RuntimeStore whiteboard tools', () => {
       });
 
       const replaceResult = await edit.execute('edit-replace-empty-line-ids', {
-        expectedLastSeq: 1,
         elementId: 'legacy-code',
         operation: 'replace_lines',
         lineIds: [''],
@@ -1039,7 +1199,6 @@ describe('Native RuntimeStore whiteboard tools', () => {
       const edit = tools.find((tool) => tool.name === 'wb_edit_code')!;
 
       await draw.execute('draw-code-for-edit', {
-        expectedLastSeq: null,
         language: 'python',
         code: 'x = 1\nprint(x)',
         fileName: 'example.py',
@@ -1055,7 +1214,6 @@ describe('Native RuntimeStore whiteboard tools', () => {
       const [firstLine, secondLine] = code.lines;
 
       const insertResult = await edit.execute('edit-insert', {
-        expectedLastSeq: 0,
         elementId: code.id,
         operation: 'insert_after',
         lineId: firstLine!.id,
@@ -1087,7 +1245,6 @@ describe('Native RuntimeStore whiteboard tools', () => {
       ]);
 
       const beforeResult = await edit.execute('edit-insert-before', {
-        expectedLastSeq: 1,
         elementId: code.id,
         operation: 'insert_before',
         lineId: secondLine!.id,
@@ -1107,7 +1264,6 @@ describe('Native RuntimeStore whiteboard tools', () => {
       });
 
       const replaceParams = {
-        expectedLastSeq: 2,
         elementId: code.id,
         operation: 'replace_lines' as const,
         lineIds: insertedIds,
@@ -1124,7 +1280,6 @@ describe('Native RuntimeStore whiteboard tools', () => {
         },
       });
       await edit.execute('edit-delete', {
-        expectedLastSeq: 3,
         elementId: code.id,
         operation: 'delete_lines',
         lineIds: [secondLine!.id],
@@ -1179,17 +1334,16 @@ describe('Native RuntimeStore whiteboard tools', () => {
         resolveLearnerKey: () => 'learner-1',
         withMaintenanceLock: (work) => work(),
       });
-      const tools = build(runtime).tools;
+      const { tools, observation } = build(runtime);
       const draw = tools.find((tool) => tool.name === 'wb_draw_text')!;
       const deleteTool = tools.find((tool) => tool.name === 'wb_delete')!;
       await draw.execute('draw-delete-target', {
-        expectedLastSeq: null,
         content: 'delete me',
         x: 1,
         y: 2,
       });
       const elementId = (await runtime.read('stage-1')).whiteboard!.elements[0]!.id;
-      const params = { expectedLastSeq: 0, elementId };
+      const params = { elementId };
 
       await expect(deleteTool.execute('delete-target', params)).resolves.toMatchObject({
         details: {
@@ -1202,15 +1356,14 @@ describe('Native RuntimeStore whiteboard tools', () => {
       await expect(deleteTool.execute('delete-target', params)).resolves.toMatchObject({
         details: { committedSeq: 1, replayed: true, affected: { elementId } },
       });
-      await expect(
-        deleteTool.execute('delete-stale-missing', { expectedLastSeq: 0, elementId }),
-      ).resolves.toMatchObject({
+      // A model that last saw the board before the delete gets a conflict, not a target error.
+      observation.startRequest(0);
+      await expect(deleteTool.execute('delete-stale-missing', params)).resolves.toMatchObject({
         isError: true,
         details: { code: 'STALE_STATE', actualLastSeq: 1 },
       });
-      await expect(
-        deleteTool.execute('delete-fresh-missing', { expectedLastSeq: 1, elementId }),
-      ).resolves.toMatchObject({
+      observation.startRequest(1);
+      await expect(deleteTool.execute('delete-fresh-missing', params)).resolves.toMatchObject({
         isError: true,
         details: { code: 'WHITEBOARD_ELEMENT_NOT_FOUND', elementId },
       });
@@ -1237,7 +1390,6 @@ describe('Native RuntimeStore whiteboard tools', () => {
       const draw = tools.find((tool) => tool.name === 'wb_draw_text')!;
       const deleteTool = tools.find((tool) => tool.name === 'wb_delete')!;
       const drawParams = {
-        expectedLastSeq: null,
         content: 'draw once',
         x: 1,
         y: 2,
@@ -1250,7 +1402,6 @@ describe('Native RuntimeStore whiteboard tools', () => {
       const element = (firstDraw.details as { affected: { element: { id: string; type: string } } })
         .affected.element;
       await deleteTool.execute('delete-drawn-element', {
-        expectedLastSeq: 0,
         elementId: element.id,
       });
 
@@ -1289,20 +1440,17 @@ describe('Native RuntimeStore whiteboard tools', () => {
       const clear = tools.find((tool) => tool.name === 'wb_clear')!;
       const draw = tools.find((tool) => tool.name === 'wb_draw_text')!;
 
-      await expect(
-        clear.execute('clear-missing', { expectedLastSeq: null }),
-      ).resolves.toMatchObject({
+      await expect(clear.execute('clear-missing', {})).resolves.toMatchObject({
         details: { noOp: true, lastSeq: null, affected: { cleared: false } },
       });
       expect(send).not.toHaveBeenCalled();
 
       await draw.execute('draw-before-clear', {
-        expectedLastSeq: null,
         content: 'temporary',
         x: 1,
         y: 2,
       });
-      const clearParams = { expectedLastSeq: 0 };
+      const clearParams = {};
       await expect(clear.execute('clear-committed', clearParams)).resolves.toMatchObject({
         details: {
           committedSeq: 1,
@@ -1315,7 +1463,7 @@ describe('Native RuntimeStore whiteboard tools', () => {
         details: { committedSeq: 1, replayed: true, affected: { cleared: true } },
       });
       const beforeNoOpProjectionCount = vi.mocked(send).mock.calls.length;
-      const emptyNoOp = await clear.execute('clear-empty', { expectedLastSeq: 1 });
+      const emptyNoOp = await clear.execute('clear-empty', {});
       expect(emptyNoOp).toMatchObject({
         details: { noOp: true, lastSeq: 1, affected: { cleared: false } },
       });
@@ -1342,7 +1490,6 @@ describe('Native RuntimeStore whiteboard tools', () => {
 
     await expect(
       edit.execute('edit-missing-line', {
-        expectedLastSeq: 0,
         elementId: 'code-1',
         operation: 'delete_lines',
         lineIds: ['missing-line'],
@@ -1389,7 +1536,6 @@ describe('Native RuntimeStore whiteboard tools', () => {
 
     await expect(
       edit.execute('edit-domain-error', {
-        expectedLastSeq: 0,
         elementId: 'code-1',
         operation: 'insert_after',
         lineId: 'L1',
@@ -1420,12 +1566,11 @@ describe('Native RuntimeStore whiteboard tools', () => {
       },
     }));
     const runtime = service({ append, reconcileOperation });
-    const { tools, send } = build(runtime);
+    const { tools, send, observation } = build(runtime, undefined, 6);
     const deleteTool = tools.find((tool) => tool.name === 'wb_delete')!;
 
     await expect(
       deleteTool.execute('delete-response-lost', {
-        expectedLastSeq: 6,
         elementId: 'deleted-before-response',
       }),
     ).resolves.toMatchObject({
@@ -1437,8 +1582,10 @@ describe('Native RuntimeStore whiteboard tools', () => {
         dispatchedAction: true,
       },
     });
-    expect(append).toHaveBeenCalledOnce();
+    expect(append).toHaveBeenCalledWith(expect.objectContaining({ expectedLastSeq: 6 }));
     expect(reconcileOperation).toHaveBeenCalledOnce();
+    // Seqs 8-9 were written by someone else; the model has not seen them.
+    expect(observation.lastSeq()).toBe(6);
     expect(send).toHaveBeenCalledOnce();
     expect(send).toHaveBeenCalledWith({
       type: 'whiteboard',
@@ -1446,7 +1593,7 @@ describe('Native RuntimeStore whiteboard tools', () => {
     });
   });
 
-  it('rejects stale null when the authoritative sequence is zero', async () => {
+  it('rejects a write based on an empty board once the board has sequence zero', async () => {
     vi.stubGlobal('IDBKeyRange', IDBKeyRange);
     try {
       const store = new BrowserRuntimeStore({
@@ -1458,26 +1605,27 @@ describe('Native RuntimeStore whiteboard tools', () => {
         resolveLearnerKey: () => 'learner-1',
         withMaintenanceLock: (work) => work(),
       });
-      const draw = build(runtime).tools.find((tool) => tool.name === 'wb_draw_text')!;
+      const { tools, observation } = build(runtime);
+      const draw = tools.find((tool) => tool.name === 'wb_draw_text')!;
 
       await expect(
         draw.execute('draw-first', {
-          expectedLastSeq: null,
           content: 'first',
           x: 10,
           y: 20,
         }),
       ).resolves.toMatchObject({ details: { committedSeq: 0 } });
+      // The model's latest view is a board state from before that commit.
+      observation.startRequest(null);
       await expect(
         draw.execute('draw-stale', {
-          expectedLastSeq: null,
           content: 'must not commit',
           x: 30,
           y: 40,
         }),
       ).resolves.toMatchObject({
         isError: true,
-        details: { code: 'STALE_STATE', actualLastSeq: 0 },
+        details: { code: 'STALE_STATE', expectedLastSeq: null, actualLastSeq: 0 },
       });
 
       const sessions = await store.listSessions('stage-1', 'learner-1');
@@ -1492,7 +1640,6 @@ describe('Native RuntimeStore whiteboard tools', () => {
     const draw = build(runtime).tools.find((tool) => tool.name === 'wb_draw_text')!;
     expect(() =>
       draw.prepareArguments?.({
-        expectedLastSeq: null,
         content: '   ',
         x: 1,
         y: 2,
@@ -1500,7 +1647,6 @@ describe('Native RuntimeStore whiteboard tools', () => {
     ).toThrow('strict schema');
     expect(() =>
       draw.prepareArguments?.({
-        expectedLastSeq: null,
         content: 'valid',
         x: 1,
         y: 2,
@@ -1509,7 +1655,6 @@ describe('Native RuntimeStore whiteboard tools', () => {
     ).toThrow('strict schema');
     expect(() =>
       draw.prepareArguments?.({
-        expectedLastSeq: null,
         content: 'valid',
         x: Number.POSITIVE_INFINITY,
         y: 2,
@@ -1517,7 +1662,6 @@ describe('Native RuntimeStore whiteboard tools', () => {
     ).toThrow('strict schema');
     expect(() =>
       draw.prepareArguments?.({
-        expectedLastSeq: null,
         content: 'valid',
         x: 1,
         y: 2,
@@ -1536,7 +1680,6 @@ describe('Native RuntimeStore whiteboard tools', () => {
     const draw = tools.find((tool) => tool.name === 'wb_draw_text')!;
 
     const result = await draw.execute('draw-1', {
-      expectedLastSeq: null,
       content: 'valid',
       x: 1,
       y: 2,
@@ -1576,7 +1719,6 @@ describe('Native RuntimeStore whiteboard tools', () => {
     const draw = tools.find((tool) => tool.name === 'wb_draw_text')!;
 
     const result = await draw.execute('draw-uncertain', {
-      expectedLastSeq: null,
       content: 'already committed',
       x: 1,
       y: 2,
@@ -1611,7 +1753,6 @@ describe('Native RuntimeStore whiteboard tools', () => {
     const draw = tools.find((tool) => tool.name === 'wb_draw_text')!;
 
     const result = await draw.execute('draw-uncertain', {
-      expectedLastSeq: null,
       content: 'uncertain result',
       x: 1,
       y: 2,
@@ -1644,36 +1785,31 @@ describe('Native RuntimeStore whiteboard tools', () => {
         });
       const learnerA = serviceFor('learner-a');
       const learnerB = serviceFor('learner-b');
-      const drawFor = (
-        runtime: WhiteboardRuntimeService,
-        learnerKey: string,
-        stageId: string,
-        messageId: string,
-      ) =>
-        buildNativeWhiteboardTools({
+      const drawFor = (runtime: WhiteboardRuntimeService, stageId: string, messageId: string) => {
+        const observation = createNativeWhiteboardObservation();
+        observation.startRequest(null);
+        return buildNativeWhiteboardTools({
           agent: teacher,
           messageId,
           send: vi.fn(async () => {}),
           service: runtime,
           stageId,
-          learnerKey,
           requestStartManualVisibilityRevision: 0,
+          observation,
         }).find((tool) => tool.name === 'wb_draw_text')!;
+      };
 
-      await drawFor(learnerA, 'learner-a', 'stage-1', 'message-a1').execute('draw-a1', {
-        expectedLastSeq: null,
+      await drawFor(learnerA, 'stage-1', 'message-a1').execute('draw-a1', {
         content: 'learner A, stage 1',
         x: 1,
         y: 1,
       });
-      await drawFor(learnerB, 'learner-b', 'stage-1', 'message-b1').execute('draw-b1', {
-        expectedLastSeq: null,
+      await drawFor(learnerB, 'stage-1', 'message-b1').execute('draw-b1', {
         content: 'learner B, stage 1',
         x: 2,
         y: 2,
       });
-      await drawFor(learnerA, 'learner-a', 'stage-2', 'message-a2').execute('draw-a2', {
-        expectedLastSeq: null,
+      await drawFor(learnerA, 'stage-2', 'message-a2').execute('draw-a2', {
         content: 'learner A, stage 2',
         x: 3,
         y: 3,
@@ -1705,6 +1841,7 @@ describe('Native RuntimeStore whiteboard tools', () => {
 
     const openResult = await open.execute('open-1', {});
     expect(openResult).toMatchObject({
+      content: [{ text: expect.stringContaining('Do not say the board is open') }],
       details: { actionName: 'wb_open', dispatchedAction: true },
     });
     expect(openResult.content).toEqual([
@@ -1714,6 +1851,7 @@ describe('Native RuntimeStore whiteboard tools', () => {
       }),
     ]);
     await expect(close.execute('close-1', {})).resolves.toMatchObject({
+      content: [{ text: expect.stringContaining('Do not say the board is closed') }],
       details: { actionName: 'wb_close', dispatchedAction: true },
     });
     expect(send).toHaveBeenNthCalledWith(1, {
@@ -1733,5 +1871,757 @@ describe('Native RuntimeStore whiteboard tools', () => {
       },
     });
     expect(runtime.append).not.toHaveBeenCalled();
+  });
+});
+
+const customTriangle = {
+  path: 'M 0 0 L 4 0 L 0 3 Z',
+  viewBox: [4, 3],
+  x: 100,
+  y: 100,
+  width: 240,
+  height: 180,
+};
+const invalidShapes = [
+  { ...customTriangle, path: undefined },
+  { ...customTriangle, viewBox: undefined },
+  { ...customTriangle, path: '' },
+  { ...customTriangle, path: '   ' },
+  { ...customTriangle, path: 'M0 0 Z1 1' },
+  { ...customTriangle, path: 'M0 0 L' },
+  { ...customTriangle, path: '<svg><path d="M0 0"/></svg>' },
+  { ...customTriangle, viewBox: [0, 3] },
+  { ...customTriangle, viewBox: [-1, 3] },
+  { ...customTriangle, viewBox: [4, Infinity] },
+  { ...customTriangle, viewBox: [4] },
+  { ...customTriangle, viewBox: [4, 3, 1] },
+  { ...customTriangle, path: 'M0 0 L1e999 0' },
+  { ...customTriangle, path: 'M0 0 L1000001 0' },
+  { ...customTriangle, path: 'M0 0' + ' l100000 0'.repeat(11) },
+  { ...customTriangle, path: 'M0 0 L10000 0', viewBox: [0.01, 3] },
+  { ...customTriangle, path: 'M0 0' + ' L1 1'.repeat(10001) },
+  { ...customTriangle, path: 'M0 0' + ' '.repeat(100001) },
+  { ...customTriangle, width: 0 },
+  { ...customTriangle, height: -1 },
+  { ...customTriangle, width: 1000001 },
+  { ...customTriangle, rotate: NaN },
+  { ...customTriangle, rotate: Infinity },
+  { ...customTriangle, rotate: '30' },
+  { ...customTriangle, stroke: { color: '#111', width: -1 } },
+  { ...customTriangle, stroke: { color: '#111', width: Infinity } },
+  { ...customTriangle, stroke: { color: '#111', width: 2, style: 'unknown' } },
+  { ...customTriangle, stroke: { color: '#111', width: 2, extra: true } },
+  { ...customTriangle, elementId: 'model-owned' },
+  { ...customTriangle, shape: 'rectangle' },
+  { ...customTriangle, shape: 'circle' },
+  { ...customTriangle, shape: 'triangle' },
+  { ...customTriangle, shape: 'custom' },
+  { ...customTriangle, shape: 'unknown' },
+];
+
+describe('Native whiteboard rotation and custom geometry', () => {
+  it('advertises one path-only schema and rejects removed shape discriminators', () => {
+    const draw = build(service()).tools.find((tool) => tool.name === 'wb_draw_shape')!;
+    expect(draw.parameters).toMatchObject({
+      type: 'object',
+      additionalProperties: false,
+      required: expect.arrayContaining(['path', 'viewBox']),
+    });
+    expect(draw.parameters).not.toHaveProperty('anyOf');
+    expect(draw.parameters).not.toHaveProperty('properties.shape');
+    for (const shape of ['rectangle', 'circle', 'triangle', 'custom']) {
+      expect(() => draw.prepareArguments?.({ ...customTriangle, shape })).toThrow(
+        'omit the removed shape field',
+      );
+    }
+  });
+
+  it('publishes provider-compatible array items schemas', () => {
+    const invalidPaths: string[] = [];
+    function visit(value: unknown, path: string) {
+      if (!value || typeof value !== 'object') return;
+      for (const [key, child] of Object.entries(value)) {
+        if (key === 'items' && Array.isArray(child)) invalidPaths.push(`${path}.items`);
+        if (Array.isArray(child))
+          child.forEach((item, index) => visit(item, `${path}.${key}[${index}]`));
+        else visit(child, `${path}.${key}`);
+      }
+    }
+    for (const tool of build(service()).tools) visit(tool.parameters, tool.name);
+    expect(invalidPaths).toEqual([]);
+  });
+
+  it.each([
+    { name: 'rectangle', path: 'M0 0 H1 V1 H0 Z', viewBox: [1, 1] },
+    {
+      name: 'circle',
+      path: 'M1 0 A1 1 0 1 1 1 2 A1 1 0 1 1 1 0 Z',
+      viewBox: [2, 2],
+    },
+    { name: 'isosceles triangle', path: 'M1 0 L2 1 L0 1 Z', viewBox: [2, 1] },
+  ])('draws a $name using path-only arguments and default styling', async ({ path, viewBox }) => {
+    const runtime = service();
+    const draw = build(runtime).tools.find((t) => t.name === 'wb_draw_shape')!;
+    await draw.execute('basic-shape', {
+      path,
+      viewBox,
+      x: 1,
+      y: 2,
+      width: 30,
+      height: 40,
+    });
+    expect(runtime.append).toHaveBeenCalledWith(
+      expect.objectContaining({
+        payload: expect.objectContaining({
+          operation: {
+            kind: 'element_added',
+            element: expect.objectContaining({
+              path,
+              viewBox,
+              rotate: 0,
+              fill: '#5b9bd5',
+              fixedRatio: false,
+            }),
+          },
+        }),
+      }),
+    );
+    const op = vi.mocked(runtime.append).mock.calls[0]![0].payload.operation;
+    if (op.kind !== 'element_added' || op.element.type !== 'shape')
+      throw new Error('missing shape');
+    expect(op.element).not.toHaveProperty('outline');
+    expect(op.element).not.toHaveProperty('shape');
+  });
+
+  it.each([45, -36.86989765, 12.5])(
+    'persists rotation %s without changing unrotated coordinates',
+    async (rotate) => {
+      const runtime = service();
+      const draw = build(runtime).tools.find((t) => t.name === 'wb_draw_shape')!;
+      const params = {
+        path: 'M0 0 H1 V1 H0 Z',
+        viewBox: [1, 1],
+        x: 520,
+        y: 180,
+        width: 150,
+        height: 150,
+        rotate,
+      };
+      expect(draw.prepareArguments?.(params)).toBe(params);
+      await draw.execute('rotate', params);
+      expect(runtime.append).toHaveBeenCalledWith(
+        expect.objectContaining({
+          payload: expect.objectContaining({
+            operation: {
+              kind: 'element_added',
+              element: expect.objectContaining({
+                left: 520,
+                top: 180,
+                width: 150,
+                height: 150,
+                rotate,
+              }),
+            },
+          }),
+        }),
+      );
+    },
+  );
+
+  it('retains historical preset geometry after path-only draws and storage reopen', async () => {
+    vi.stubGlobal('IDBKeyRange', IDBKeyRange);
+    try {
+      const indexedDB = new IDBFactory();
+      const createRuntime = () =>
+        createWhiteboardRuntimeService({
+          store: new BrowserRuntimeStore({
+            indexedDB,
+            payloadValidators: APP_RUNTIME_PAYLOAD_VALIDATORS,
+          }),
+          resolveLearnerKey: () => 'learner-1',
+          withMaintenanceLock: (work) => work(),
+        });
+      const historical = [
+        'M 0 0 L 1000 0 L 1000 1000 L 0 1000 Z',
+        'M 500 0 A 500 500 0 1 1 499 0 Z',
+        'M 500 0 L 1000 1000 L 0 1000 Z',
+      ].map(
+        (path, index): PPTShapeElement => ({
+          id: `historical-shape-${index}`,
+          type: 'shape',
+          path,
+          viewBox: [1000, 1000],
+          left: index * 100,
+          top: 40,
+          width: 80,
+          height: 80,
+          rotate: 0,
+          fill: '#5b9bd5',
+          fixedRatio: false,
+        }),
+      );
+      const runtime = createRuntime();
+      await runtime.append({
+        stageId: 'stage-1',
+        expectedLastSeq: null,
+        payload: {
+          payloadVersion: WHITEBOARD_RUNTIME_PAYLOAD_VERSION,
+          operationId: 'historical-shape-import',
+          operation: {
+            kind: 'legacy_snapshot_imported',
+            source: {
+              kind: LEGACY_WHITEBOARD_SOURCE_KIND,
+              fingerprint: `sha256:${'1'.repeat(64)}`,
+            },
+            whiteboard: {
+              id: 'historical-board',
+              viewportSize: 1000,
+              viewportRatio: 0.5625,
+              elements: historical,
+            },
+          },
+        },
+      });
+      const draw = build(runtime, undefined, 0).tools.find(
+        (tool) => tool.name === 'wb_draw_shape',
+      )!;
+      await expect(draw.execute('new-path', customTriangle)).resolves.toMatchObject({
+        details: { committedSeq: 1 },
+      });
+      const reopened = await createRuntime().read('stage-1');
+      expect(reopened.whiteboard?.elements.slice(0, 3)).toEqual(historical);
+      expect(reopened.whiteboard?.elements).toHaveLength(4);
+      expect(reopened.whiteboard?.elements[3]).toMatchObject({ path: customTriangle.path });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each([
+    { ...customTriangle, rotate: -12.5 },
+    {
+      ...customTriangle,
+      path: 'M0 0 L4 0 L4 2 L2 3 L0 2 Z',
+      fillColor: 'transparent',
+      stroke: { color: '#111111', width: 2, style: 'dashed' },
+    },
+    {
+      ...customTriangle,
+      path: 'M0 1 C1 0 2 0 3 1',
+      viewBox: [3, 1],
+      fillColor: 'transparent',
+      stroke: { color: '#333333', width: 2 },
+    },
+    {
+      ...customTriangle,
+      path: 'M1 0 A1 1 0 1 1 1 2 A1 1 0 1 1 1 0 Z',
+      viewBox: [2, 2],
+    },
+    {
+      ...customTriangle,
+      path: 'M0 0 A1 1 0 0 1 1 1',
+      viewBox: [1, 1],
+      fillColor: 'transparent',
+      stroke: { color: '#000000', width: 2 },
+    },
+  ])('keeps custom path $path and optional stroke in PPTShapeElement', async (params) => {
+    const runtime = service();
+    const { tools, send } = build(runtime);
+    const draw = tools.find((t) => t.name === 'wb_draw_shape')!;
+    expect(draw.prepareArguments?.(params)).toBe(params);
+    const result = await draw.execute('geometry', params);
+    expect(result).toMatchObject({
+      details: {
+        committedSeq: 0,
+        affected: {
+          element: {
+            type: 'shape',
+            path: params.path,
+            viewBox: params.viewBox,
+            rotate: 'rotate' in params ? params.rotate : 0,
+          },
+        },
+      },
+    });
+    if ('stroke' in params)
+      expect(result.details).toMatchObject({
+        affected: {
+          element: {
+            outline: {
+              ...params.stroke,
+              style: 'style' in params.stroke ? params.stroke.style : 'solid',
+            },
+          },
+        },
+      });
+    expect(send).toHaveBeenCalledExactlyOnceWith({
+      type: 'whiteboard',
+      data: { kind: 'projection', stageId: 'stage-1', lastSeq: 0 },
+    });
+  });
+
+  it('rejects invalid inputs in preparation and direct execution without records, sessions or events', async () => {
+    vi.stubGlobal('IDBKeyRange', IDBKeyRange);
+    try {
+      const store = new BrowserRuntimeStore({
+        indexedDB: new IDBFactory(),
+        payloadValidators: APP_RUNTIME_PAYLOAD_VALIDATORS,
+      });
+      const runtime = createWhiteboardRuntimeService({
+        store,
+        resolveLearnerKey: () => 'learner-1',
+        withMaintenanceLock: (work) => work(),
+      });
+      const append = vi.fn(runtime.append);
+      const { tools, send } = build({ ...runtime, append });
+      const draw = tools.find((t) => t.name === 'wb_draw_shape')!;
+      for (const params of invalidShapes) {
+        expect(() => draw.prepareArguments?.(params)).toThrow(/wb_draw_shape/);
+        await expect(draw.execute('invalid', params)).resolves.toMatchObject({
+          isError: true,
+          details: { code: 'INVALID_WHITEBOARD_SHAPE' },
+        });
+      }
+      expect(append).not.toHaveBeenCalled();
+      expect(send).not.toHaveBeenCalled();
+      await expect(store.listSessions('stage-1', 'learner-1')).resolves.toEqual([]);
+      await expect(runtime.read('stage-1')).resolves.toMatchObject({
+        lastSeq: null,
+        whiteboard: null,
+      });
+      const corrected = await draw.execute('corrected', customTriangle);
+      expect(corrected).toMatchObject({ details: { committedSeq: 0 } });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('reports a useful grammar error and character position before append', async () => {
+    const runtime = service();
+    const draw = build(runtime).tools.find((t) => t.name === 'wb_draw_shape')!;
+    await expect(
+      draw.execute('bad-path', { ...customTriangle, path: 'M0 0 Z1 1' }),
+    ).resolves.toMatchObject({
+      isError: true,
+      details: { error: { code: 'syntax', field: 'path', position: expect.any(Number) } },
+      content: [expect.objectContaining({ text: expect.stringContaining('wb_draw_shape path:') })],
+    });
+    expect(runtime.append).not.toHaveBeenCalled();
+  });
+
+  it('retains custom paths and angles after reopening storage, enforces CAS, and exactly replays once', async () => {
+    vi.stubGlobal('IDBKeyRange', IDBKeyRange);
+    const indexedDB = new IDBFactory();
+    const createRuntime = () => {
+      const store = new BrowserRuntimeStore({
+        indexedDB,
+        payloadValidators: APP_RUNTIME_PAYLOAD_VALIDATORS,
+      });
+      const runtime = createWhiteboardRuntimeService({
+        store,
+        resolveLearnerKey: () => 'learner-1',
+        withMaintenanceLock: (work) => work(),
+      });
+      return { store, runtime };
+    };
+    try {
+      const { runtime } = createRuntime();
+      const params = {
+        ...customTriangle,
+        rotate: -36.86989765,
+        fillColor: 'transparent',
+        stroke: { color: '#111', width: 2 },
+      };
+      const draw = build(runtime).tools.find((t) => t.name === 'wb_draw_shape')!;
+      await expect(draw.execute('same-shape', params)).resolves.toMatchObject({
+        details: { committedSeq: 0, replayed: false },
+      });
+      const original = await runtime.read('stage-1');
+      const reopened = createRuntime();
+      await expect(reopened.runtime.read('stage-1')).resolves.toEqual(original);
+      // These tools last saw an empty board: a new write conflicts, an exact replay does not.
+      const { tools } = build(reopened.runtime);
+      const replay = tools.find((t) => t.name === 'wb_draw_shape')!;
+      await expect(replay.execute('stale-shape', params)).resolves.toMatchObject({
+        isError: true,
+        details: { code: 'STALE_STATE', actualLastSeq: 0 },
+      });
+      await expect(replay.execute('same-shape', params)).resolves.toMatchObject({
+        details: { committedSeq: 0, replayed: true },
+      });
+      await expect(
+        replay.execute('next-shape', {
+          path: 'M1 0 L2 1 L0 1 Z',
+          viewBox: [2, 1],
+          x: 10,
+          y: 20,
+          width: 30,
+          height: 40,
+        }),
+      ).resolves.toMatchObject({ details: { committedSeq: 1 } });
+      await expect(replay.execute('same-shape', params)).resolves.toMatchObject({
+        details: { committedSeq: 0, lastSeq: 1, replayed: true },
+      });
+      const final = await reopened.runtime.read('stage-1');
+      expect(final.whiteboard?.elements[0]).toEqual(original.whiteboard?.elements[0]);
+      const sessions = await reopened.store.listSessions('stage-1', 'learner-1');
+      await expect(reopened.store.listRecords(sessions[0]!.id)).resolves.toHaveLength(2);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe('Native whiteboard plain text', () => {
+  it.each([
+    ['普通中文', '普通中文'],
+    ['>', '&gt;'],
+    ['&gt;', '&gt;'],
+    ['&', '&amp;'],
+    ['&#62; &#x3e;', '&gt; &gt;'],
+    ['<b>word</b>', '&lt;b&gt;word&lt;/b&gt;'],
+    ['&lt;script&gt;alert(1)&lt;/script&gt;', '&lt;script&gt;alert(1)&lt;/script&gt;'],
+    ['&unknown;', '&amp;unknown;'],
+    ['A&#0;B&#x7f;C&#8;D&#11;E&#12;F&#31;G', 'ABCDEFG'],
+    ['A&#9;B&#10;C&#13;D', 'A\tB<br>C<br>D'],
+    ['&amp;gt;', '&amp;gt;'],
+    ['literal\\ntext', 'literal\\ntext'],
+  ])('safely normalizes %s', async (content, expected) => {
+    const runtime = service();
+    const draw = build(runtime).tools.find((t) => t.name === 'wb_draw_text')!;
+    const result = await draw.execute('plain', { content, x: 0, y: 0 });
+    expect(result).not.toHaveProperty('isError', true);
+    const input = vi.mocked(runtime.append).mock.calls[0]![0];
+    expect(input.payload.operation).toMatchObject({
+      kind: 'element_added',
+      element: { content: `<p style="font-size: 18px;">${expected}</p>` },
+    });
+  });
+});
+
+it('returns only the successful text receipt for a write', async () => {
+  const runtime = service();
+  const tool = build(runtime).tools.find((t) => t.name === 'wb_draw_text')!;
+  const result = await tool.execute('draw', {
+    content: 'Label',
+    x: 0,
+    y: 0,
+  });
+  expect(runtime.append).toHaveBeenCalledTimes(1);
+  expect(result).not.toHaveProperty('isError', true);
+  expect(result.details).toMatchObject({ committedSeq: 0, dispatchedAction: true });
+  expect(result.details).not.toHaveProperty('nextMutation');
+  expect(result.content).toHaveLength(1);
+  expect(result.content[0].type).toBe('text');
+  expect(result.details).not.toHaveProperty('preview');
+});
+
+describe('Host-tracked board version', () => {
+  function realRuntime() {
+    const store = new BrowserRuntimeStore({
+      indexedDB: new IDBFactory(),
+      payloadValidators: APP_RUNTIME_PAYLOAD_VALIDATORS,
+    });
+    const runtime = createWhiteboardRuntimeService({
+      store,
+      resolveLearnerKey: () => 'learner-1',
+      withMaintenanceLock: (work) => work(),
+    });
+    const records = async () => {
+      const sessions = await store.listSessions('stage-1', 'learner-1');
+      return sessions[0] ? store.listRecords(sessions[0].id) : [];
+    };
+    return { runtime, records };
+  }
+
+  /** A Child whose model sees the board only through the request tail, as in the classroom. */
+  function child(
+    runtime: WhiteboardRuntimeService,
+    messageId = 'message-1',
+    requestStartWhiteboardOpen?: boolean,
+  ) {
+    const observation = createNativeWhiteboardObservation();
+    const tools = buildNativeWhiteboardTools({
+      agent: teacher,
+      messageId,
+      send: vi.fn(async () => {}),
+      service: runtime,
+      stageId: 'stage-1',
+      requestStartWhiteboardOpen,
+      requestStartManualVisibilityRevision: 0,
+      observation,
+    });
+    const tail = createChildTailStateTransform({
+      agentId: 'agent',
+      messageId: 'message',
+      service: runtime,
+      stageId: 'stage-1',
+      observation,
+    });
+    return {
+      observation,
+      tool: (name: string) => tools.find((t) => t.name === name)!,
+      /** One model request: the tail is appended before the model writes its tool calls. */
+      request: () => tail([]),
+    };
+  }
+
+  it('shares fresh content across a handoff but samples the panel only on the next chat request', async () => {
+    vi.stubGlobal('IDBKeyRange', IDBKeyRange);
+    try {
+      const { runtime } = realRuntime();
+      const first = child(runtime, 'first', false);
+      await first.request();
+      await first.tool('wb_open').execute('open', {});
+      await first.tool('wb_draw_text').execute('draw', { content: 'Refraction', x: 0, y: 0 });
+      const second = child(runtime, 'second', false);
+      const read = await second.tool('wb_read').execute('handoff', {});
+      expect(read.details).toMatchObject({
+        durable: { lastSeq: 0, elements: [{ content: expect.stringContaining('Refraction') }] },
+        presentation: { visibility: 'closed', source: 'request_start_snapshot' },
+      });
+      const next = child(runtime, 'next', true);
+      expect((await next.tool('wb_read').execute('next-read', {})).details).toMatchObject({
+        presentation: { visibility: 'open' },
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('does not infer a closed panel when the browser snapshot is missing', async () => {
+    const read = await child(service()).tool('wb_read').execute('read', {});
+    expect(read.details).toMatchObject({ presentation: { visibility: 'unknown' } });
+  });
+
+  it('propagates cancellation during a durable read without sending a browser event', async () => {
+    const controller = new AbortController();
+    const { tools, send } = build(
+      service({
+        read: async () => {
+          controller.abort();
+          return { sessionId: null, whiteboard: null, lastSeq: null };
+        },
+      }),
+    );
+    const read = tools.find((tool) => tool.name === 'wb_read')!;
+    await expect(read.execute('read', {}, controller.signal)).rejects.toMatchObject({
+      name: 'AbortError',
+    });
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { board: 'empty', seed: 0 },
+    { board: 'non-empty', seed: 2 },
+  ])(
+    'commits every write a model emits together in one reply on an $board board',
+    async ({ seed }) => {
+      vi.stubGlobal('IDBKeyRange', IDBKeyRange);
+      try {
+        const { runtime, records } = realRuntime();
+        const setup = child(runtime, 'setup');
+        await setup.request();
+        for (let index = 0; index < seed; index += 1) {
+          await setup.tool('wb_draw_text').execute(`seed-${index}`, {
+            content: `Seed ${index}`,
+            x: 0,
+            y: index * 40,
+          });
+        }
+
+        const teacherChild = child(runtime);
+        await teacherChild.request();
+        // Three sibling calls from one model reply. None of them can know the sequence its
+        // earlier siblings produce; each one applies on top of the previous own commit.
+        const results = [];
+        for (const [index, label] of ['A', 'B', 'C'].entries()) {
+          results.push(
+            await teacherChild
+              .tool('wb_draw_text')
+              .execute(`sibling-${label}`, { content: label, x: 100, y: index * 60 }),
+          );
+        }
+
+        expect(results.map((result) => result.details)).toMatchObject([
+          { committedSeq: seed, replayed: false },
+          { committedSeq: seed + 1, replayed: false },
+          { committedSeq: seed + 2, replayed: false },
+        ]);
+        expect(results.some((result) => 'isError' in result)).toBe(false);
+        expect(teacherChild.observation.lastSeq()).toBe(seed + 2);
+        await expect(records()).resolves.toHaveLength(seed + 3);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+
+  it('rejects a write after another writer changed the board, then succeeds on the refreshed state', async () => {
+    vi.stubGlobal('IDBKeyRange', IDBKeyRange);
+    try {
+      const { runtime, records } = realRuntime();
+      const teacherChild = child(runtime);
+      const other = child(runtime, 'other-writer');
+      await teacherChild.request();
+      await expect(
+        teacherChild.tool('wb_draw_text').execute('a', { content: 'A', x: 0, y: 0 }),
+      ).resolves.toMatchObject({ details: { committedSeq: 0 } });
+
+      // Someone else writes after this Child last saw the board.
+      await other.request();
+      await other.tool('wb_draw_text').execute('external', { content: 'External', x: 0, y: 80 });
+
+      const stale = await teacherChild
+        .tool('wb_draw_text')
+        .execute('b', { content: 'B', x: 0, y: 160 });
+      expect(stale).toMatchObject({
+        isError: true,
+        details: { code: 'STALE_STATE', expectedLastSeq: 0, actualLastSeq: 1 },
+      });
+      expect(stale.content).toEqual([
+        expect.objectContaining({ text: expect.stringContaining('nothing was written') }),
+      ]);
+      // A sibling planned on the same view is rejected too; the other writer is never overwritten.
+      await expect(
+        teacherChild.tool('wb_delete').execute('delete-external', {
+          elementId: (await runtime.read('stage-1')).whiteboard!.elements[1]!.id,
+        }),
+      ).resolves.toMatchObject({ isError: true, details: { code: 'STALE_STATE' } });
+      await expect(records()).resolves.toHaveLength(2);
+
+      // The next model request shows the current board; no wb_read round trip is needed.
+      await teacherChild.request();
+      await expect(
+        teacherChild.tool('wb_draw_text').execute('b-retry', { content: 'B', x: 0, y: 160 }),
+      ).resolves.toMatchObject({ details: { committedSeq: 2 } });
+      expect((await runtime.read('stage-1')).whiteboard?.elements).toHaveLength(3);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('does not advance past writes it has not seen when a late replay settles', async () => {
+    vi.stubGlobal('IDBKeyRange', IDBKeyRange);
+    try {
+      const { runtime } = realRuntime();
+      const teacherChild = child(runtime);
+      const other = child(runtime, 'other-writer');
+      await teacherChild.request();
+      const args = { content: 'A', x: 0, y: 0 };
+      await teacherChild.tool('wb_draw_text').execute('a', args);
+      await other.request();
+      await other.tool('wb_draw_text').execute('external', { content: 'External', x: 0, y: 80 });
+
+      await expect(teacherChild.tool('wb_draw_text').execute('a', args)).resolves.toMatchObject({
+        details: { committedSeq: 0, lastSeq: 1, replayed: true },
+      });
+      expect(teacherChild.observation.lastSeq()).toBe(0);
+      await expect(
+        teacherChild.tool('wb_draw_text').execute('b', { content: 'B', x: 0, y: 160 }),
+      ).resolves.toMatchObject({ isError: true, details: { code: 'STALE_STATE' } });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('keeps calls planned before a wb_read result on the old view, so they cannot overwrite unseen writes', async () => {
+    vi.stubGlobal('IDBKeyRange', IDBKeyRange);
+    try {
+      const { runtime } = realRuntime();
+      const teacherChild = child(runtime);
+      const other = child(runtime, 'other-writer');
+      await teacherChild.request();
+      await teacherChild.tool('wb_draw_text').execute('a', { content: 'A', x: 0, y: 0 });
+
+      // One reply: [wb_read, wb_clear]. Another writer adds content before the read runs.
+      await other.request();
+      await other.tool('wb_draw_text').execute('external', { content: 'External', x: 0, y: 80 });
+      const read = await teacherChild.tool('wb_read').execute('read', {});
+      expect(read.details).toMatchObject({ durable: { lastSeq: 1 } });
+      await expect(teacherChild.tool('wb_clear').execute('clear', {})).resolves.toMatchObject({
+        isError: true,
+        details: { code: 'STALE_STATE', expectedLastSeq: 0, actualLastSeq: 1 },
+      });
+      expect((await runtime.read('stage-1')).whiteboard?.elements).toHaveLength(2);
+
+      // The next request shows the read result; only now may a clear apply to it.
+      await teacherChild.request();
+      await expect(teacherChild.tool('wb_clear').execute('clear-2', {})).resolves.toMatchObject({
+        details: { committedSeq: 2, affected: { cleared: true } },
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('applies a wb_read result when the next tail read fails, keeps own commits, and refuses an unseen board', async () => {
+    let failRead = false;
+    const read = vi.fn(async () => {
+      if (failRead) throw new Error('read unavailable');
+      return {
+        sessionId: 'runtime-session-1',
+        lastSeq: 3,
+        whiteboard: { id: 'board', viewportSize: 1000, viewportRatio: 0.5625, elements: [] },
+      };
+    });
+    const runtime = service({ read });
+    const observation = createNativeWhiteboardObservation();
+    const send = vi.fn(async () => {});
+    const tools = buildNativeWhiteboardTools({
+      agent: teacher,
+      messageId: 'message-1',
+      send,
+      service: runtime,
+      stageId: 'stage-1',
+      requestStartWhiteboardOpen: true,
+      requestStartManualVisibilityRevision: 0,
+      observation,
+    });
+    const draw = tools.find((t) => t.name === 'wb_draw_text')!;
+    const tail = createChildTailStateTransform({
+      agentId: 'agent',
+      messageId: 'message',
+      service: runtime,
+      stageId: 'stage-1',
+      observation,
+    });
+
+    // The first tail read failed: nothing has been seen, so nothing is written.
+    failRead = true;
+    await tail([]);
+    failRead = false;
+    await expect(draw.execute('unseen', { content: 'A', x: 0, y: 0 })).resolves.toMatchObject({
+      isError: true,
+      details: { code: 'WHITEBOARD_NOT_OBSERVED' },
+    });
+    await tools.find((t) => t.name === 'wb_read')!.execute('read', {});
+    await expect(draw.execute('same-reply', { content: 'A', x: 0, y: 0 })).resolves.toMatchObject({
+      details: { code: 'WHITEBOARD_NOT_OBSERVED' },
+    });
+    expect(runtime.append).not.toHaveBeenCalled();
+
+    // The next tail read fails too; the model now sees the wb_read result, so it applies.
+    failRead = true;
+    await tail([]);
+    expect(observation.lastSeq()).toBe(3);
+    await draw.execute('seen', { content: 'A', x: 0, y: 0 });
+    expect(runtime.append).toHaveBeenCalledWith(expect.objectContaining({ expectedLastSeq: 3 }));
+
+    // An own commit reported after an earlier read wins when the following tail read fails.
+    observation.startRequest(3);
+    observation.report(3);
+    observation.commit(4);
+    observation.startRequest(undefined);
+    expect(observation.lastSeq()).toBe(4);
+  });
+
+  it('allows existing object and code-line IDs from fresh tail observations', () => {
+    const tools = build(service()).tools;
+    for (const name of ['wb_delete', 'wb_edit_code']) {
+      expect(tools.find((t) => t.name === name)!.description).toContain(
+        'latest wb_read or fresh whiteboard tail state',
+      );
+    }
   });
 });

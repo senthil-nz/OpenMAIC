@@ -17,7 +17,15 @@
  */
 import type { LlmStage } from '@/lib/server/model-routes';
 
-export type SlotCapability = 'chat' | 'tts' | 'asr' | 'image' | 'video' | 'webSearch' | 'document';
+export type SlotCapability =
+  | 'chat'
+  | 'tts'
+  | 'asr'
+  | 'image'
+  | 'video'
+  | 'webSearch'
+  | 'webFetch'
+  | 'document';
 
 /** A property the resolved model must have for the slot to be usable. */
 export type SlotRequirement = 'toolCalling';
@@ -48,6 +56,7 @@ export interface SlotDefinition {
 
 export const MODEL_SLOTS = [
   { id: 'llm', capability: 'chat', parent: null },
+  { id: 'material.chapters', capability: 'chat', parent: 'llm' },
   { id: 'course.research', capability: 'chat', parent: 'llm' },
   { id: 'course.outline', capability: 'chat', parent: 'llm' },
   { id: 'course.agents', capability: 'chat', parent: 'llm' },
@@ -70,6 +79,7 @@ export const MODEL_SLOTS = [
   { id: 'asr', capability: 'asr', parent: null },
   { id: 'image', capability: 'image', parent: null },
   { id: 'video', capability: 'video', parent: null },
+  { id: 'webFetch', capability: 'webFetch', parent: null },
   { id: 'webSearch', capability: 'webSearch', parent: null },
   { id: 'document', capability: 'document', parent: null },
 ] as const satisfies readonly SlotDefinition[];
@@ -102,6 +112,7 @@ export const STAGE_SLOTS = {
   'web-search-query-rewrite': 'course.research',
   'maic-agent-driver': 'agent',
   'conversation-title': 'agent.title',
+  'material-chapters': 'material.chapters',
 } as const satisfies Record<LlmStage, SlotId>;
 
 const SLOT_BY_ID = new Map<string, SlotDefinition>(MODEL_SLOTS.map((slot) => [slot.id, slot]));

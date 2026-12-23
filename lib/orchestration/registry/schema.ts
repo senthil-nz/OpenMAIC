@@ -7,6 +7,7 @@
  * of them is part of it.
  */
 import { z } from 'zod';
+import { voiceConfigSchema } from '@/lib/audio/voice-config-schema';
 
 import type { AgentConfig } from './types';
 import { isBuiltInAgentId } from './built-in';
@@ -31,19 +32,12 @@ export const MAX_IMPORT_BATCH_AGENTS = MAX_CUSTOM_AGENTS * 2;
  */
 export const MAX_IMPORT_BODY_BYTES = 8 * 1024 * 1024;
 
-const voiceConfigSchema = z
-  .object({
-    providerId: z.string().min(1).max(64),
-    modelId: z.string().min(1).max(128).optional(),
-    voiceId: z.string().min(1).max(256),
-  })
-  .strict();
-
 const voiceDesignSchema = z
   .object({
     identity: z.string().max(500),
     texture: z.string().max(500),
     delivery: z.string().max(500),
+    gender: z.enum(['male', 'female']).optional(),
   })
   .strict();
 
@@ -108,6 +102,9 @@ export function customAgentFields(agent: Partial<AgentConfig> | Record<string, u
       identity: voiceDesign.identity,
       texture: voiceDesign.texture,
       delivery: voiceDesign.delivery,
+      ...(voiceDesign.gender === 'male' || voiceDesign.gender === 'female'
+        ? { gender: voiceDesign.gender }
+        : {}),
     };
   }
   return picked;

@@ -56,6 +56,79 @@ beforeEach(() => {
 });
 
 describe('POST agent session message', () => {
+  it('keeps a supported interface locale on the message and ignores anything else (#1880)', async () => {
+    await call({ text: 'Continue', locale: 'en-US' });
+    expect(mocks.postUserMessage).toHaveBeenLastCalledWith(
+      'session-1',
+      { text: 'Continue', locale: 'en-US' },
+      { expectedOwnerId: 'owner-1' },
+    );
+    for (const locale of ['xx-YY', 'en', 42, '../../etc/passwd']) {
+      await call({ text: 'Continue', locale });
+      expect(mocks.postUserMessage).toHaveBeenLastCalledWith(
+        'session-1',
+        { text: 'Continue' },
+        { expectedOwnerId: 'owner-1' },
+      );
+    }
+  });
+
+  it('keeps how an ask_user answer was given, beside the unchanged text', async () => {
+    for (const questionAnswer of [
+      { questionSeq: 7, source: 'option', optionIds: ['go'] },
+      { questionSeq: 7, source: 'free_text' },
+      { questionSeq: 7, source: 'free_text', optionIds: ['go', 'slides'] },
+      { questionSeq: 7, source: 'auto_confirm', optionIds: ['go'] },
+    ]) {
+      const response = await call({ text: 'Go ahead', questionAnswer });
+      expect(response.status).toBe(202);
+      expect(mocks.postUserMessage).toHaveBeenLastCalledWith(
+        'session-1',
+        { text: 'Go ahead', questionAnswer },
+        { expectedOwnerId: 'owner-1' },
+      );
+    }
+  });
+
+  it('posts an answer from an older client without provenance unchanged', async () => {
+    const response = await call({ text: 'Go ahead' });
+    expect(response.status).toBe(202);
+    expect(mocks.postUserMessage).toHaveBeenLastCalledWith(
+      'session-1',
+      { text: 'Go ahead' },
+      { expectedOwnerId: 'owner-1' },
+    );
+  });
+
+  it('drops malformed answer provenance and still delivers the answer', async () => {
+    for (const questionAnswer of [
+      null,
+      'option',
+      [],
+      { source: 'option', optionIds: ['go'] },
+      { questionSeq: 0, source: 'free_text' },
+      { questionSeq: 1.5, source: 'free_text' },
+      { questionSeq: '7', source: 'free_text' },
+      { questionSeq: 7, source: 'guess' },
+      { questionSeq: 7, source: 'option' },
+      { questionSeq: 7, source: 'option', optionIds: 'go' },
+      { questionSeq: 7, source: 'option', optionIds: ['go', 'go'] },
+      { questionSeq: 7, source: 'option', optionIds: [''] },
+      { questionSeq: 7, source: 'option', optionIds: ['x'.repeat(201)] },
+      { questionSeq: 7, source: 'auto_confirm', optionIds: ['go', 'change'] },
+      { questionSeq: 7, source: 'free_text', extra: true },
+    ]) {
+      mocks.postUserMessage.mockClear();
+      const response = await call({ text: 'Go ahead', questionAnswer });
+      expect(response.status).toBe(202);
+      expect(mocks.postUserMessage).toHaveBeenCalledWith(
+        'session-1',
+        { text: 'Go ahead' },
+        { expectedOwnerId: 'owner-1' },
+      );
+    }
+  });
+
   it('posts a trimmed message with an owner fence and returns its delivery', async () => {
     const response = await call({ text: ' Continue ' });
 
@@ -201,4 +274,15 @@ describe('POST agent session message', () => {
     expect(response.headers.get('set-cookie')).toContain('anonymous_id=test');
     expect(mocks.scheduleConversationTitle).not.toHaveBeenCalled();
   });
+});
+
+it('does not expose or control a teaching session through the generic API', async () => {
+  const id = 'pbl-role-owned';
+  const response = await POST(new NextRequest('http://localhost/api/agent/sessions/' + id), {
+    params: Promise.resolve({ id }),
+  });
+  expect(response.status).toBe(404);
+  expect(mocks.getSession).not.toHaveBeenCalled();
+  expect(mocks.postUserMessage).not.toHaveBeenCalled();
+  expect(mocks.scheduleConversationTitle).not.toHaveBeenCalled();
 });

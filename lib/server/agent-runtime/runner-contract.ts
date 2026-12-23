@@ -1,5 +1,16 @@
 import type { AgentTool } from '@earendil-works/pi-agent-core';
-import { courseSystemPrompt, DSL_TOOLS_PROMPT } from './course-tools';
+import { courseSystemPrompt, dslToolsPrompt } from './course-tools';
+export {
+  assembleCapabilityRuntime,
+  resolveRunnerCapabilities,
+  createCapabilityMap,
+  isCapabilityTool,
+  type CapabilityRequirement,
+  type CapabilityDependentTool,
+  type ResolvedCapabilityMap,
+  type AssembleCapabilityRuntimeOptions,
+  type AssembledCapabilityRuntime,
+} from './capability-tools';
 
 type PromptBlocks = Parameters<typeof courseSystemPrompt>[0];
 
@@ -11,6 +22,9 @@ export function assembleRunnerTools(
 }
 
 /** The DSL compatibility block is part of every runner prompt. */
-export function buildRunnerCoursePrompt(blocks: Omit<PromptBlocks, 'dslTools'>): string {
-  return courseSystemPrompt({ ...blocks, dslTools: DSL_TOOLS_PROMPT });
+export function buildRunnerCoursePrompt(
+  blocks: Omit<PromptBlocks, 'dslTools'>,
+  options: { directPageAuthoring?: boolean } = {},
+): string {
+  return courseSystemPrompt({ ...blocks, dslTools: dslToolsPrompt(options.directPageAuthoring) });
 }

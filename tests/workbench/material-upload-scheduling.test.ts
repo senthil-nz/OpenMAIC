@@ -3,7 +3,6 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   canAcceptMaterialFiles,
   createMaterialUploadIdentityGate,
-  MaterialSlotLedger,
   retryMaterialUpload,
   scheduleMaterialUploadBatch,
   uploadFirstSuccessfulThenParallel,
@@ -45,14 +44,6 @@ describe('composer material upload scheduling', () => {
   it('rejects selections that would exceed the 20-material composer cap', () => {
     expect(canAcceptMaterialFiles(19, 1)).toBe(true);
     expect(canAcceptMaterialFiles(19, 2)).toBe(false);
-  });
-
-  it('counts handed-off completed materials in the same 20-slot ledger', () => {
-    const ledger = new MaterialSlotLedger(19);
-    expect(ledger.canAccept(1)).toBe(true);
-    expect(ledger.canAccept(2)).toBe(false);
-    ledger.removeCompleted();
-    expect(ledger).toMatchObject({ occupied: 18, pending: 0 });
   });
 
   it('serializes batches until identity is established, then parallelizes later batches', async () => {
@@ -97,8 +88,8 @@ describe('composer material upload scheduling', () => {
     expect(maximum).toBe(3);
   });
 
-  it('does not retry a quota 429', async () => {
-    const quotaError = Object.assign(new Error('quota exceeded'), { status: 429 });
+  it.each([413, 429])('does not retry a permanent upload refusal %s', async (status) => {
+    const quotaError = Object.assign(new Error('upload refused'), { status });
     const upload = vi.fn<() => Promise<string>>().mockRejectedValue(quotaError);
     const sleep = vi.fn(async () => undefined);
 
@@ -118,20 +109,5 @@ describe('composer material upload scheduling', () => {
     await expect(retryMaterialUpload(upload, sleep)).resolves.toBe('ok');
     expect(upload).toHaveBeenCalledTimes(3);
     expect(sleep.mock.calls).toEqual([[250], [500]]);
-  });
-
-  it('preserves queued and in-flight reservations when clear removes completed pills', () => {
-    const ledger = new MaterialSlotLedger();
-    ledger.reserve(2);
-    ledger.settle(true);
-    expect(ledger).toMatchObject({ occupied: 2, pending: 1 });
-
-    ledger.clearCompleted();
-    expect(ledger).toMatchObject({ occupied: 1, pending: 1 });
-    ledger.settle(true);
-    expect(ledger).toMatchObject({ occupied: 1, pending: 0 });
-    expect(ledger.canAccept(20)).toBe(false);
-    ledger.removeCompleted();
-    expect(ledger.canAccept(20)).toBe(true);
   });
 });

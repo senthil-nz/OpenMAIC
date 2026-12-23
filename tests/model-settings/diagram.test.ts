@@ -6,6 +6,14 @@ import { FLOW, STATIONS, edgeKind, placeStations } from '@/lib/model-settings/di
 import { emptySlots, makeView } from './fixtures';
 
 describe('model map layout', () => {
+  it('places chapter recognition second in the document station without moving it', () => {
+    const station = placeStations(makeView()).find((entry) => entry.id === 'document');
+    expect(station).toMatchObject({ x: 111, y: 240, row: 1 });
+    expect(station?.lines.map(({ slot, labelKey }) => [slot, labelKey])).toEqual([
+      ['document', 'parse'],
+      ['material.chapters', 'chapters'],
+    ]);
+  });
   it('places every visible slot exactly once, and no configuration-only slot', () => {
     const stations = placeStations(makeView());
     const placed = stations.flatMap((station) => [
@@ -27,6 +35,24 @@ describe('model map layout', () => {
       'course.content.interactive',
       'course.content.pbl',
     ]);
+  });
+
+  it('draws web fetch as a line of the research station, not a station of its own', () => {
+    const stations = placeStations(makeView());
+    const research = stations.find((station) => station.id === 'research');
+    expect(research?.lines.map((line) => [line.slot, line.labelKey, !!line.toggle])).toEqual([
+      ['course.research', 'rewrite', false],
+      ['webSearch', 'search', true],
+      ['webFetch', 'fetch', true],
+    ]);
+    expect(
+      stations.some(
+        (station) =>
+          station.id !== 'research' && station.lines.some((line) => line.slot === 'webFetch'),
+      ),
+    ).toBe(false);
+    expect(STATIONS.map((station) => station.id)).not.toContain('webFetch');
+    expect(STATIONS[0].id).toBe('llm');
   });
 
   it('runs the flow left to right on the first row and right to left on the second', () => {

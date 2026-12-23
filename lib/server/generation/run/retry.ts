@@ -11,10 +11,7 @@
  */
 import { isAbortError, withGenerationRetry, type GenerationRetryEvent } from '@openmaic/generation';
 
-import {
-  classifyHostFailure,
-  isProviderQuotaRefusal,
-} from '@/lib/server/generation-run-hooks/runtime';
+import { sameModelRetry } from '@/lib/server/llm-fallback';
 import { StepRefusal } from '@/lib/server/generation/steps/context';
 import { upstreamHttpStatus } from '@/lib/server/llm-error-response';
 
@@ -26,8 +23,8 @@ export const SCENE_MAX_RETRIES = 5;
 /**
  * A failure carrying the status the step's route would have answered, for
  * classification, and whether a retry is worthwhile when that is not the
- * status's to decide: an explicit provider quota refusal is not retried, and
- * the host answers for a failure that is its own (both override the status).
+ * status's to decide. The host answers for its own failures. An explicit
+ * quota refusal or adapter retry decision also takes precedence over the status.
  */
 class RouteStatusError extends Error {
   readonly isRetryable?: boolean;
@@ -59,6 +56,12 @@ export interface RouteRetryOptions {
   signal?: AbortSignal;
   /** `cause` is the failure being retried, as the step reported it. */
   onRetry?: (event: GenerationRetryEvent & { cause: string }) => Promise<void> | void;
+  /**
+   * Surface this failure immediately, without the route's retry sleep.
+   * A hung TTS request matches the retryable "timed out" message, so it is
+   * marked non-retryable here instead of being thrown raw into the retry loop.
+   */
+  rethrow?: (error: unknown) => boolean;
 }
 
 /** Run `operation`, retried as the browser retries the route it replaces; throws the last failure. */
@@ -75,10 +78,14 @@ export async function withRouteRetry<T>(
         } catch (error) {
           if (isAbortError(error)) throw error;
           cause = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+          // `rethrow` still goes through RouteStatusError so the retry loop
+          // sees `isRetryable: false` and the caller gets the original error.
+          // Rethrowing it raw would let a "timed out" message be retried.
+          const passthrough = options.rethrow?.(error) === true;
           throw new RouteStatusError(
             error,
             routeStatus(error, options.refusalStatus),
-            isProviderQuotaRefusal(error) ? false : classifyHostFailure(error)?.retryable,
+            passthrough ? false : sameModelRetry(error),
           );
         }
       },

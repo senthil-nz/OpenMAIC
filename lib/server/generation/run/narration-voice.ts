@@ -1,3 +1,4 @@
+import { configuredDefaultVoice } from '@/lib/audio/provider-default-voice';
 /**
  * Which voice a run narrates with, decided as the browser decides it for the
  * `tts` slot (`lib/audio/tts-selection.ts`, `generateAndStoreTTS`): the slot
@@ -11,8 +12,9 @@ import {
   isQwenCloneVoice,
   resolveTTSModelForVoice,
   voiceServesModel,
+  voiceAllowedByConfiguredCatalogue,
 } from '@/lib/audio/constants';
-import type { BuiltInTTSProviderId, TTSProviderId } from '@/lib/audio/types';
+import type { BuiltInTTSProviderId, TTSProviderId, ConfiguredTTSVoice } from '@/lib/audio/types';
 import { isTTSProviderEnabled } from '@/lib/audio/provider-enablement';
 import { voiceBindingKey } from '@/lib/audio/unavailable-voice-bindings';
 import {
@@ -25,6 +27,7 @@ import {
   type ResolvedVoice,
 } from '@/lib/audio/voice-resolver';
 import type { AgentConfig } from '@/lib/orchestration/registry/types';
+import { personalVoiceAccount } from '@/lib/server/audio/account-voices';
 import type { MediaConnection } from '@/lib/server/model-config/media';
 
 import type { GenerationRunInput } from './types';
@@ -46,6 +49,7 @@ function providersConfig(target: RunNarrationTarget): Record<
     enabled: boolean;
     isServerConfigured: boolean;
     modelId?: string;
+    voices?: ConfiguredTTSVoice[];
     providerOptions?: Record<string, string | number | boolean>;
   }
 > {
@@ -55,6 +59,7 @@ function providersConfig(target: RunNarrationTarget): Record<
       baseUrl: '',
       enabled: true,
       isServerConfigured: true,
+      ...(target.connection.voices ? { voices: target.connection.voices } : {}),
       ...(target.modelId ? { modelId: target.modelId } : {}),
       ...(target.connection.options ? { providerOptions: { ...target.connection.options } } : {}),
     },
@@ -62,7 +67,14 @@ function providersConfig(target: RunNarrationTarget): Record<
 }
 
 /** A provider's default voice, or the first catalogue voice its model can speak. */
-function defaultVoiceFor(providerId: string, modelId?: string): string {
+function defaultVoiceFor(
+  providerId: string,
+  modelId?: string,
+  options?: Record<string, unknown>,
+  configuredVoices?: readonly { id: string }[],
+): string {
+  const configured = configuredDefaultVoice(options, configuredVoices);
+  if (configured) return configured;
   const preferred = DEFAULT_TTS_VOICES[providerId as BuiltInTTSProviderId] || 'default';
   if (voiceServesModel(providerId, preferred, modelId)) return preferred;
   const voices = TTS_PROVIDERS[providerId as BuiltInTTSProviderId]?.voices ?? [];
@@ -77,11 +89,39 @@ export function slotVoice(
   const usable =
     preference?.providerId === target.providerId &&
     !!preference.voiceId &&
-    voiceServesModel(target.providerId, preference.voiceId, target.modelId);
+    voiceAllowedByConfiguredCatalogue(
+      target.providerId,
+      preference.voiceId,
+      target.connection.voices,
+    ) &&
+    voiceServesModel(
+      target.providerId,
+      preference.voiceId,
+      target.modelId,
+      target.connection.voices,
+    );
   return {
-    voice: usable ? preference!.voiceId : defaultVoiceFor(target.providerId, target.modelId),
+    voice: usable
+      ? preference!.voiceId
+      : defaultVoiceFor(
+          target.providerId,
+          target.modelId,
+          target.connection.options,
+          target.connection.voices,
+        ),
     speed: preference?.speed ?? 1,
   };
+}
+
+/** Catalog gender for a preset voice. Registered clones are not in the catalog. */
+function catalogVoiceGender(
+  providerId: string,
+  voiceId: string,
+): 'male' | 'female' | 'neutral' | undefined {
+  if (!Object.hasOwn(TTS_PROVIDERS, providerId)) return undefined;
+  return TTS_PROVIDERS[providerId as keyof typeof TTS_PROVIDERS].voices.find(
+    (voice) => voice.id === voiceId,
+  )?.gender;
 }
 
 /** The voices the agent-profiles step may bind agents to, as the browser advertises them. */
@@ -89,7 +129,7 @@ export function advertisedVoices(target: RunNarrationTarget) {
   return getEnabledProvidersWithVoices(providersConfig(target)).flatMap((provider) =>
     provider.voices.map((voice) => {
       const cloneModelGroup =
-        provider.providerId === 'qwen-tts' && isQwenCloneVoice(voice.id)
+        provider.providerId === 'qwen-tts' && isQwenCloneVoice(voice.id, target.connection.voices)
           ? provider.modelGroups.find((group) =>
               group.voices.some((groupVoice) => groupVoice.id === voice.id),
             )
@@ -97,12 +137,16 @@ export function advertisedVoices(target: RunNarrationTarget) {
       const modelId = cloneModelGroup
         ? resolveTTSModelForVoice(provider.providerId, voice.id, cloneModelGroup.modelId)
         : undefined;
+      const gender = provider.configuredVoiceList
+        ? voice.gender
+        : (voice.gender ?? catalogVoiceGender(provider.providerId, voice.id));
       return {
         providerId: provider.providerId,
         ...(modelId ? { modelId } : {}),
         voiceId: voice.id,
         voiceName: voice.name,
         voiceLanguage: voice.language,
+        ...(gender ? { gender } : {}),
       };
     }),
   );
@@ -112,13 +156,25 @@ export function advertisedVoices(target: RunNarrationTarget) {
 export function narratorVoiceForGeneration(
   target: RunNarrationTarget,
   preference: GenerationRunInput['voice'],
-): ResolvedVoice | undefined {
+) {
   const { voice } = slotVoice(target, preference);
-  return resolveNarratorVoiceForGeneration(
+  const narrator = resolveNarratorVoiceForGeneration(
     target.providerId,
     voice,
     providersConfig(target)[target.providerId],
   );
+  // A personal account may use its selected voice without advertising the
+  // private catalogue to the model. An explicit catalogue takes precedence.
+  if (
+    narrator &&
+    preference?.providerId === narrator.providerId &&
+    preference.voiceId === narrator.voiceId &&
+    !target.connection.voices?.length &&
+    personalVoiceAccount(target.connection)
+  ) {
+    return { ...narrator, allowAccountVoice: true };
+  }
+  return narrator;
 }
 
 /**
@@ -145,19 +201,21 @@ export function clipVoice(input: {
     ...(target.connection.modelId ? { modelId: target.connection.modelId } : {}),
     voiceId: slotVoice(target, input.preference).voice,
   };
+  const isUnavailable = (voice: ResolvedVoice) => input.unavailable.has(voiceBindingKey(voice));
+  const boundUnavailable = bound && isUnavailable(bound);
   let voice =
     input.override ??
-    resolveNarratorVoiceBinding(
-      bound && input.unavailable.has(voiceBindingKey(bound)) ? undefined : bound,
-      globalVoice,
-      configs,
-    );
+    resolveNarratorVoiceBinding(boundUnavailable ? undefined : bound, globalVoice, configs);
   if (
+    !input.override &&
     bound &&
-    !narratorBindingDiffers(bound, globalVoice) &&
-    !isTTSProviderEnabled(voice.providerId, configs[voice.providerId])
+    (isUnavailable(voice) ||
+      (!narratorBindingDiffers(bound, globalVoice) &&
+        !isTTSProviderEnabled(voice.providerId, configs[voice.providerId])))
   ) {
-    voice = deterministicNarratorVoice(configs) ?? voice;
+    const alternative = deterministicNarratorVoice(configs, isUnavailable);
+    if (!alternative) return null;
+    voice = alternative;
   }
   if (!isTTSProviderEnabled(voice.providerId, configs[voice.providerId])) return null;
   return { voice, globalVoice };
@@ -170,6 +228,7 @@ export function clipVoiceAfterMissingClone(input: {
   globalVoice: ResolvedVoice;
   failed: ResolvedVoice;
   usedFallbackVoice: boolean;
+  unavailable?: ReadonlySet<string>;
 }): ResolvedVoice | null {
   return narratorVoiceAfterMissingClone({
     bound: input.bound,
@@ -177,6 +236,7 @@ export function clipVoiceAfterMissingClone(input: {
     failed: input.failed,
     providerConfigs: providersConfig(input.target),
     usedFallbackVoice: input.usedFallbackVoice,
+    isUnavailable: (voice) => input.unavailable?.has(voiceBindingKey(voice)) ?? false,
   });
 }
 
@@ -189,6 +249,7 @@ export function clipProviderConfig(target: RunNarrationTarget, voice: ResolvedVo
       voice.providerId,
       voice.voiceId,
       voice.modelId ?? config?.modelId,
+      config?.voices,
     ),
   };
 }

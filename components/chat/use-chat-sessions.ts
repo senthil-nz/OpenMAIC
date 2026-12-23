@@ -1,6 +1,10 @@
 'use client';
 
 import { sampleInteractiveState } from '@/lib/interactive/chat-observation';
+import {
+  providerFailureText,
+  translateFailureText,
+} from '@/lib/generation-run-client/failure-message';
 
 import { useState, useCallback, useRef, useEffect } from 'react';
 import {
@@ -11,6 +15,7 @@ import {
   type SessionType,
   type SessionStatus,
   type ChatMessageMetadata,
+  type ChatInputAttribution,
   type DirectorState,
   type PiSessionBoundaryContext,
   type StatelessEvent,
@@ -30,7 +35,7 @@ import { classroomChatUsable, loadModelCapabilities } from '@/lib/model-settings
 import { USER_AVATAR } from '@/lib/types/roundtable';
 import { StreamBuffer } from '@/lib/buffer/stream-buffer';
 import type { AgentStartItem, ActionItem } from '@/lib/buffer/stream-buffer';
-import { runAgentLoop, type AgentLoopStoreState } from '@/lib/chat/agent-loop';
+import type { AgentLoopStoreState } from '@/lib/chat/store-state';
 import { ActionEngine } from '@/lib/action/engine';
 import {
   buildQuizResultsForStoreState,
@@ -38,11 +43,11 @@ import {
 } from '@/lib/chat/quiz-results-for-store-state';
 import { toast } from 'sonner';
 import { createLogger } from '@/lib/logger';
-import { isPiChatEnabled } from '@/lib/config/feature-flags';
 import type { CleanupSource } from '@/lib/playback/auto-resume';
 import { nanoid } from 'nanoid';
 import { isWhiteboardReferenceAvailable } from '@/lib/whiteboard/element-reference';
 import { refreshWhiteboardRuntimeProjection } from '@/lib/whiteboard/runtime/browser-projection';
+import { withAbort } from '@/lib/web-fetch/abort';
 
 const log = createLogger('ChatSessions');
 const SOFT_CLOSE_TIMEOUT_MS = 15_000;
@@ -128,9 +133,16 @@ interface UseChatSessionsOptions {
   onLiveSpeech?: (text: string | null, agentId?: string | null) => void;
   onSpeechProgress?: (ratio: number | null) => void;
   onThinking?: (state: { stage: string; agentId?: string } | null) => void;
-  onCueUser?: (fromAgentId?: string, prompt?: string) => void;
+  onCueUser?: (fromAgentId?: string, prompt?: string, options?: string[]) => void;
   onActiveBubble?: (messageId: string | null) => void;
   onLiveSessionError?: () => void;
+  /**
+   * Called as soon as a QA/Discussion session is ended by a manual stop, a
+   * soft-close confirmation or a scene switch, before waiting for an in-flight
+   * whiteboard action.
+   * Speech for the ended turn should stop here rather than after that wait.
+   */
+  onLiveSessionStopping?: (source: 'manual_stop' | 'soft_close_confirmed' | 'scene_switch') => void;
   /** Called immediately when the server semantically closes a QA/Discussion session. */
   onSoftCloseSession?: (payload: SessionCleanupPayload) => void;
   /** Called when a QA/Discussion session completes naturally (director end). */
@@ -142,7 +154,10 @@ interface UseChatSessionsOptions {
     agentId: string | null,
   ) => void;
   /** When provided and returns true, StreamBuffer holds on the current text item after reveal. */
-  shouldHoldAfterReveal?: () => { holding: boolean; segmentDone: number } | boolean;
+  shouldHoldAfterReveal?: (
+    messageId?: string,
+    partId?: string,
+  ) => { holding: boolean; segmentDone: number } | boolean;
 }
 
 export type ChatRequestTemplate = {
@@ -160,7 +175,7 @@ export type ChatRequestTemplate = {
   elementReference?: ElementReference;
 };
 
-export interface ChatMessageSendOptions {
+export interface ChatMessageSendOptions extends ChatInputAttribution {
   elementReference?: ElementReference;
   onResponseAccepted?: (response: Response) => void;
 }
@@ -251,11 +266,12 @@ type StatelessStreamConsumerFactory = (
   controller: AbortController,
   sessionType: SessionType,
 ) => {
-  onEvent: (event: StatelessEvent) => void;
+  onEvent: (event: StatelessEvent) => void | Promise<void>;
   onIterationEnd: () => Promise<{
     directorState: DirectorState | undefined;
     totalAgents: number;
     agentHadContent: boolean;
+    teachingAgentFailedOrEmpty?: boolean;
     cueUserReceived?: boolean;
     sessionClosed?: boolean;
     endReason?: string;
@@ -320,10 +336,10 @@ export function resumeSoftClosingSessionWithoutMessage(
 }
 
 export type PiSingleRequestOutcome =
-  | { type: 'error'; messageKey: 'chat.error.streamInterrupted' }
+  | { type: 'error'; messageKey: 'chat.error.streamInterrupted' | 'chat.error.teacherNoResponse' }
   | { type: 'soft_closing'; endReason?: string; directorState?: DirectorState }
-  | { type: 'cue_user'; directorState?: DirectorState }
-  | { type: 'completed'; directorState?: DirectorState };
+  | { type: 'cue_user'; directorState?: DirectorState; teachingAgentFailed?: boolean }
+  | { type: 'completed'; directorState?: DirectorState; teachingAgentFailed?: boolean };
 
 export function getPiSingleRequestOutcome(
   doneData: Awaited<ReturnType<ReturnType<StatelessStreamConsumerFactory>['onIterationEnd']>>,
@@ -338,29 +354,43 @@ export function getPiSingleRequestOutcome(
       directorState: doneData.directorState,
     };
   }
-  if (doneData.totalAgents === 0 || doneData.agentHadContent === false) {
-    return { type: 'error', messageKey: 'chat.error.streamInterrupted' };
+  // A finished turn with nothing visible gets a fixed notice rather than a
+  // stream error: the Director (and any explanation it wrote) may be failing too.
+  // agentHadContent decides, not totalAgents: a timed-out child is not counted
+  // as a turn but may already have shown partial output.
+  if (doneData.agentHadContent === false) {
+    return { type: 'error', messageKey: 'chat.error.teacherNoResponse' };
   }
+  const failure = doneData.teachingAgentFailedOrEmpty ? { teachingAgentFailed: true } : {};
   if (doneData.cueUserReceived) {
-    return { type: 'cue_user', directorState: doneData.directorState };
+    return { type: 'cue_user', directorState: doneData.directorState, ...failure };
   }
-  return { type: 'completed', directorState: doneData.directorState };
+  return { type: 'completed', directorState: doneData.directorState, ...failure };
 }
 
 /**
- * POST /api/chat (the stateless agent loop). The server resolves the model
- * from the workspace's model settings.
+ * Output a learner can see from this request. Opening or closing the whiteboard
+ * is not output in either runtime: Legacy sends it as an action, Native as a
+ * whiteboard open/close event. Native drawing arrives as a projection.
  */
-export function fetchStatelessChat(
-  body: Record<string, unknown>,
-  signal: AbortSignal,
-): Promise<Response> {
-  return fetch('/api/chat', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-    signal,
-  });
+export function isVisibleAgentOutput(event: StatelessEvent): boolean {
+  if (event.type === 'text_delta') return event.data.content.trim().length > 0;
+  if (event.type === 'whiteboard') return event.data.kind === 'projection';
+  if (event.type === 'action') {
+    return event.data.actionName !== 'wb_open' && event.data.actionName !== 'wb_close';
+  }
+  return false;
+}
+
+/**
+ * An explicit agentHadContent wins (a timed-out child may show output without
+ * counting as a turn); a done without it falls back to whether any turn counted.
+ */
+export function doneHadAgentContent(data: {
+  agentHadContent?: boolean;
+  totalAgents: number;
+}): boolean {
+  return data.agentHadContent ?? data.totalAgents > 0;
 }
 
 export async function runPiSingleRequest(
@@ -384,6 +414,10 @@ export async function runPiSingleRequest(
   onResponseAccepted?: (response: Response) => void,
 ): Promise<void> {
   const consumer = createConsumer(sessionId, controller, sessionType);
+  const endWithError = (message: string) => {
+    clearLiveSessionAfterError(sessionId, message);
+    onStopSessionRef.current?.({ sessionId, source: 'error' });
+  };
   // Every send re-samples the current Scene, including a follow-up with no reference.
   const interactiveState = await sampleInteractiveState(
     requestTemplate.storeState,
@@ -413,11 +447,23 @@ export async function runPiSingleRequest(
   });
 
   if (!response.ok) {
-    if (reference?.kind === 'whiteboard_element') {
-      const errorBody = await response.json().catch(() => null);
-      if (errorBody?.reason === 'whiteboard_reference_changed') {
-        throw new Error(t('chat.elementReference.whiteboardChanged'));
-      }
+    const errorBody = await response.json().catch(() => null);
+    const provider = providerFailureText({ ...errorBody, message: errorBody?.error });
+    if (provider) {
+      endWithError(translateFailureText(provider, t));
+      return;
+    }
+    if (
+      reference?.kind === 'whiteboard_element' &&
+      errorBody?.reason === 'whiteboard_reference_changed'
+    ) {
+      throw new Error(t('chat.elementReference.whiteboardChanged'));
+    }
+    if (response.status === 400 && errorBody?.reason === 'gemini_native_required') {
+      throw new Error(t('chat.error.geminiNativeRequired'));
+    }
+    if (response.status === 400 && errorBody?.reason === 'tool_calling_required') {
+      throw new Error(t('chat.error.toolCallingRequired'));
     }
     throw new Error(`Pi chat request failed: ${response.status}`);
   }
@@ -430,6 +476,9 @@ export async function runPiSingleRequest(
   const decoder = new TextDecoder();
   let sseBuffer = '';
   let sawDoneEvent = false;
+  let sawAgentOutput = false;
+  let presentation: Promise<void> | undefined;
+  let presentationFailure: { error: unknown } | undefined;
 
   for (;;) {
     const { done, value } = await reader.read();
@@ -443,10 +492,41 @@ export async function runPiSingleRequest(
       const dataLine = part.split('\n').find((line) => line.startsWith('data: '));
       if (!dataLine) continue;
       const event = JSON.parse(dataLine.slice(6)) as StatelessEvent;
+      // Handle an error immediately, even while a drawing is loading.
+      if (event.type === 'error') {
+        const provider = providerFailureText(event.data);
+        const guidance = provider && translateFailureText(provider, t);
+        if (!sawAgentOutput) {
+          endWithError(guidance ?? t('chat.error.teacherNoResponse'));
+          void reader.cancel().catch(() => {});
+          return;
+        }
+        consumer.onEvent(
+          guidance ? { ...event, data: { ...event.data, message: guidance } } : event,
+        );
+        continue;
+      }
+      if (isVisibleAgentOutput(event)) sawAgentOutput = true;
       if (event.type === 'done') sawDoneEvent = true;
-      consumer.onEvent(event);
+
+      const pending = presentation
+        ? presentation.then(() => {
+            if (!controller.signal.aborted && !presentationFailure) return consumer.onEvent(event);
+          })
+        : consumer.onEvent(event);
+      if (pending) {
+        presentation = pending.catch((error: unknown) => {
+          if (controller.signal.aborted) return;
+          presentationFailure = { error };
+          void reader.cancel().catch(() => {});
+        });
+      }
     }
   }
+
+  if (presentation) await presentation;
+  if (controller.signal.aborted) return;
+  if (presentationFailure) throw presentationFailure.error;
 
   const doneData = sawDoneEvent ? await consumer.onIterationEnd() : null;
 
@@ -454,10 +534,13 @@ export async function runPiSingleRequest(
 
   const outcome = getPiSingleRequestOutcome(doneData);
   if (outcome.type === 'error') {
-    clearLiveSessionAfterError(sessionId, t(outcome.messageKey));
-    onStopSessionRef.current?.({ sessionId, source: 'error' });
+    endWithError(t(outcome.messageKey));
     return;
   }
+  // Partial answer after a failed or empty teacher/assistant call: keep the
+  // session, but tell the learner with a fixed notice (cue_user prompt is not shown).
+  if (outcome.type !== 'soft_closing' && outcome.teachingAgentFailed)
+    toast.warning(t('chat.error.teacherIncomplete'));
 
   if (outcome.type === 'soft_closing') {
     enterSoftClosing(sessionId, {
@@ -481,47 +564,45 @@ export async function runPiSingleRequest(
   onStopSessionRef.current?.({ sessionId, source: 'turn_complete' });
 }
 
-export async function respondToWhiteboardVisibilityQuery(
-  data: Extract<StatelessEvent, { type: 'whiteboard' }>['data'] & {
-    kind: 'visibility_query';
-  },
-  signal: AbortSignal,
-): Promise<void> {
-  if (signal.aborted || useStageStore.getState().stage?.id !== data.stageId) return;
-  const visibility = useCanvasStore.getState().whiteboardOpen ? 'open' : 'closed';
-  const response = await fetch('/api/chat/pi/whiteboard-visibility', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      queryId: data.queryId,
-      stageId: data.stageId,
-      visibility,
-    }),
-    signal,
-  });
-  if (!response.ok && response.status !== 404) {
-    throw new Error(`Whiteboard visibility response failed: ${response.status}`);
-  }
-}
-
+/**
+ * Apply a Native whiteboard event. Returns true when it was a whiteboard action
+ * that took effect (a committed change, or the board opened or closed), which
+ * ends the speech segment before it. A projection returns a promise for the
+ * drawing required by subsequent speech.
+ */
 export function consumePiWhiteboardEvent(
   data: Extract<StatelessEvent, { type: 'whiteboard' }>['data'],
   signal: AbortSignal,
-): void {
-  if (signal.aborted || useStageStore.getState().stage?.id !== data.stageId) return;
-  if (data.kind === 'visibility_query') {
-    void respondToWhiteboardVisibilityQuery(data, signal).catch((error) => {
-      if (!signal.aborted) log.warn('Whiteboard visibility response failed', error);
-    });
-    return;
-  }
+): boolean | Promise<boolean> {
+  if (signal.aborted || useStageStore.getState().stage?.id !== data.stageId) return false;
   if (data.kind === 'projection') {
-    void refreshWhiteboardRuntimeProjection(data.stageId, data.lastSeq);
-    return;
+    return waitForPiWhiteboardProjection(data.stageId, data.lastSeq, signal);
   }
   const canvas = useCanvasStore.getState();
-  if (canvas.whiteboardManualVisibilityRevision !== data.manualVisibilityRevision) return;
-  canvas.setWhiteboardOpen(data.kind === 'open');
+  if (canvas.whiteboardManualVisibilityRevision !== data.manualVisibilityRevision) return false;
+  const open = data.kind === 'open';
+  // Opening an open board (or closing a closed one) changes nothing on screen.
+  if (canvas.whiteboardOpen === open) return false;
+  canvas.setWhiteboardOpen(open);
+  return true;
+}
+
+async function waitForPiWhiteboardProjection(
+  stageId: string,
+  lastSeq: number,
+  signal: AbortSignal,
+): Promise<boolean> {
+  const hasProjection = () => {
+    const projection = useCanvasStore.getState().runtimeWhiteboardProjection;
+    return projection?.stageId === stageId && (projection.lastSeq ?? -1) >= lastSeq;
+  };
+  const refresh = () =>
+    withAbort(refreshWhiteboardRuntimeProjection(stageId, lastSeq, signal), signal);
+
+  if (hasProjection() || (await refresh()) || hasProjection()) return true;
+  if (signal.aborted || useStageStore.getState().stage?.id !== stageId) return false;
+  // Opening the board can start a newer background refresh and supersede ours.
+  return (await refresh()) || hasProjection();
 }
 
 export function useChatSessions(options: UseChatSessionsOptions = {}) {
@@ -531,6 +612,7 @@ export function useChatSessions(options: UseChatSessionsOptions = {}) {
   const onCueUserRef = useRef(options.onCueUser);
   const onActiveBubbleRef = useRef(options.onActiveBubble);
   const onLiveSessionErrorRef = useRef(options.onLiveSessionError);
+  const onLiveSessionStoppingRef = useRef(options.onLiveSessionStopping);
   const onSoftCloseSessionRef = useRef(options.onSoftCloseSession);
   const onStopSessionRef = useRef(options.onStopSession);
   const onSegmentSealedRef = useRef(options.onSegmentSealed);
@@ -542,6 +624,7 @@ export function useChatSessions(options: UseChatSessionsOptions = {}) {
     onCueUserRef.current = options.onCueUser;
     onActiveBubbleRef.current = options.onActiveBubble;
     onLiveSessionErrorRef.current = options.onLiveSessionError;
+    onLiveSessionStoppingRef.current = options.onLiveSessionStopping;
     onSoftCloseSessionRef.current = options.onSoftCloseSession;
     onStopSessionRef.current = options.onStopSession;
     onSegmentSealedRef.current = options.onSegmentSealed;
@@ -553,6 +636,7 @@ export function useChatSessions(options: UseChatSessionsOptions = {}) {
     options.onCueUser,
     options.onActiveBubble,
     options.onLiveSessionError,
+    options.onLiveSessionStopping,
     options.onSoftCloseSession,
     options.onStopSession,
     options.onSegmentSealed,
@@ -592,6 +676,7 @@ export function useChatSessions(options: UseChatSessionsOptions = {}) {
     directorState?: DirectorState;
     totalAgents: number;
     agentHadContent?: boolean;
+    teachingAgentFailedOrEmpty?: boolean;
     cueUserReceived: boolean;
     sessionClosed?: boolean;
     endReason?: string;
@@ -832,6 +917,7 @@ export function useChatSessions(options: UseChatSessionsOptions = {}) {
 
   const clearLiveSessionAfterError = useCallback(
     (sessionId: string, message: string) => {
+      toast.error(message);
       const now = Date.now();
       const errorMessageId = `error-${now}`;
       const session = sessionsRef.current.find((candidate) => candidate.id === sessionId);
@@ -1066,7 +1152,7 @@ export function useChatSessions(options: UseChatSessionsOptions = {}) {
             onThinkingRef.current?.(data);
           },
 
-          onCueUser(fromAgentId?: string, prompt?: string) {
+          onCueUser(fromAgentId?: string, prompt?: string, options?: string[]) {
             // Track cue_user for agent loop
             if (loopDoneDataRef.current) {
               loopDoneDataRef.current.cueUserReceived = true;
@@ -1076,13 +1162,15 @@ export function useChatSessions(options: UseChatSessionsOptions = {}) {
                 cueUserReceived: true,
               };
             }
-            onCueUserRef.current?.(fromAgentId, prompt);
+            if (options) onCueUserRef.current?.(fromAgentId, prompt, options);
+            else onCueUserRef.current?.(fromAgentId, prompt);
           },
 
           onDone(data: {
             totalActions: number;
             totalAgents: number;
             agentHadContent?: boolean;
+            teachingAgentFailedOrEmpty?: boolean;
             cueUserReceived?: boolean;
             sessionClosed?: boolean;
             endReason?: string;
@@ -1092,7 +1180,8 @@ export function useChatSessions(options: UseChatSessionsOptions = {}) {
             loopDoneDataRef.current = {
               directorState: data.directorState,
               totalAgents: data.totalAgents,
-              agentHadContent: data.agentHadContent ?? true,
+              agentHadContent: doneHadAgentContent(data),
+              teachingAgentFailedOrEmpty: data.teachingAgentFailedOrEmpty,
               cueUserReceived:
                 data.cueUserReceived ?? loopDoneDataRef.current?.cueUserReceived ?? false,
               sessionClosed: data.sessionClosed,
@@ -1115,8 +1204,8 @@ export function useChatSessions(options: UseChatSessionsOptions = {}) {
             onSegmentSealedRef.current?.(messageId, partId, fullText, agentId);
           },
 
-          shouldHoldAfterReveal() {
-            return shouldHoldAfterRevealRef.current?.() ?? (false as const);
+          shouldHoldAfterReveal(messageId, partId) {
+            return shouldHoldAfterRevealRef.current?.(messageId, partId) ?? (false as const);
           },
         },
         pacingOptions,
@@ -1143,8 +1232,17 @@ export function useChatSessions(options: UseChatSessionsOptions = {}) {
 
       const onEvent = (event: StatelessEvent) => {
         if (event.type === 'whiteboard') {
-          consumePiWhiteboardEvent(event.data, controller.signal);
-          return;
+          // A whiteboard action ends the text before it, as an action item does,
+          // so that text goes to speech synthesis without waiting for the turn.
+          const effect = consumePiWhiteboardEvent(event.data, controller.signal);
+          if (!effect) return;
+          currentBuffer?.sealSegment();
+          if (effect === true) return;
+          return effect.then((applied) => {
+            if (!applied && !controller.signal.aborted) {
+              throw new Error(t('chat.error.streamInterrupted'));
+            }
+          });
         }
         if (!currentBuffer) {
           currentBuffer = createBufferForSession(sessionId, sessionType);
@@ -1223,7 +1321,8 @@ export function useChatSessions(options: UseChatSessionsOptions = {}) {
         return {
           directorState: doneData.directorState,
           totalAgents: doneData.totalAgents,
-          agentHadContent: doneData.agentHadContent ?? true,
+          agentHadContent: doneHadAgentContent(doneData),
+          teachingAgentFailedOrEmpty: doneData.teachingAgentFailedOrEmpty,
           cueUserReceived: doneData.cueUserReceived,
           sessionClosed: doneData.sessionClosed,
           endReason: doneData.endReason,
@@ -1232,14 +1331,13 @@ export function useChatSessions(options: UseChatSessionsOptions = {}) {
 
       return { onEvent, onIterationEnd };
     },
-    [createBufferForSession],
+    [createBufferForSession, t],
   );
 
   /**
-   * Frontend-driven agent loop. Delegates to the shared runAgentLoop
-   * from lib/chat/agent-loop.ts, wiring StreamBuffer for UI pacing.
-   *
-   * Each iteration: POST /api/chat → process SSE → wait for buffer drain → check outcome.
+   * Run one classroom turn: a single POST /api/chat/pi, whose server owns the
+   * whole director loop. The SSE stream is paced through StreamBuffer, and the
+   * done event decides the session outcome.
    */
   const runAgentLoopFn = useCallback(
     async (
@@ -1260,101 +1358,39 @@ export function useChatSessions(options: UseChatSessionsOptions = {}) {
         requestTemplate.config.agentConfigs = generatedConfigs;
       }
 
-      if (isPiChatEnabled()) {
-        // Pi bypasses runAgentLoop's per-iteration getStoreState, so its single
-        // request needs the snapshot built here — /api/chat/pi rejects bodies
-        // without storeState.
-        const storeState = await buildFreshAgentLoopStoreState();
-        const firstRequestContext = getFirstPiRequestContext(sessionId);
-        const piRequestTemplate = firstRequestContext
-          ? { ...requestTemplate, storeState, piSessionBoundary: firstRequestContext }
-          : { ...requestTemplate, storeState };
-        // Web search is the workspace's webSearch slot, resolved on the server.
-        await runPiSingleRequest(
-          sessionId,
-          withPiInclassWhiteboardTools(piRequestTemplate),
-          controller,
-          sessionType,
-          createStatelessStreamConsumer,
-          clearLiveSessionAfterError,
-          enterSoftClosing,
-          markSessionCompleted,
-          storeDirectorState,
-          onStopSessionRef,
-          t,
-          firstRequestContext || onElementReferenceResponseAccepted
-            ? (response) => {
-                if (firstRequestContext) {
-                  consumePiSessionBoundaryContext(
-                    piSessionBoundariesRef.current,
-                    sessionId,
-                    firstRequestContext,
-                  );
-                }
-                onElementReferenceResponseAccepted?.(response);
+      // The single request needs a fresh store snapshot built here —
+      // /api/chat/pi rejects bodies without storeState.
+      const storeState = await buildFreshAgentLoopStoreState();
+      const firstRequestContext = getFirstPiRequestContext(sessionId);
+      const piRequestTemplate = firstRequestContext
+        ? { ...requestTemplate, storeState, piSessionBoundary: firstRequestContext }
+        : { ...requestTemplate, storeState };
+      // Web search is the workspace's webSearch slot, resolved on the server.
+      await runPiSingleRequest(
+        sessionId,
+        withPiInclassWhiteboardTools(piRequestTemplate),
+        controller,
+        sessionType,
+        createStatelessStreamConsumer,
+        clearLiveSessionAfterError,
+        enterSoftClosing,
+        markSessionCompleted,
+        storeDirectorState,
+        onStopSessionRef,
+        t,
+        firstRequestContext || onElementReferenceResponseAccepted
+          ? (response) => {
+              if (firstRequestContext) {
+                consumePiSessionBoundaryContext(
+                  piSessionBoundariesRef.current,
+                  sessionId,
+                  firstRequestContext,
+                );
               }
-            : undefined,
-        );
-        return;
-      }
-
-      const streamConsumer = createStatelessStreamConsumer(sessionId, controller, sessionType);
-
-      const outcome = await runAgentLoop(
-        {
-          config: requestTemplate.config,
-          userProfile: requestTemplate.userProfile,
-        },
-        {
-          getStoreState: buildFreshAgentLoopStoreState,
-
-          getMessages: () => {
-            const currentSession = sessionsRef.current.find((s) => s.id === sessionId);
-            return currentSession?.messages ?? requestTemplate.messages;
-          },
-
-          fetchChat: (body, signal) => fetchStatelessChat(body, signal),
-
-          onEvent: streamConsumer.onEvent,
-          onIterationEnd: streamConsumer.onIterationEnd,
-        },
-        controller.signal,
+              onElementReferenceResponseAccepted?.(response);
+            }
+          : undefined,
       );
-
-      // Handle loop completion (UI-specific). Map each outcome.reason to a
-      // distinct session state — don't conflate error paths with completion.
-      if (!controller.signal.aborted) {
-        switch (outcome.reason) {
-          case 'cue_user':
-            // Session stays active; UI waits for the next user message.
-            break;
-          case 'end':
-            setSessions((prev) =>
-              prev.map((s) =>
-                s.id === sessionId
-                  ? {
-                      ...s,
-                      status: 'completed' as SessionStatus,
-                      updatedAt: nextChatUpdatedAt(s),
-                    }
-                  : s,
-              ),
-            );
-            onStopSessionRef.current?.({ sessionId, source: 'turn_complete' });
-            break;
-          case 'empty_turns':
-            clearLiveSessionAfterError(sessionId, t('chat.error.emptyAgentResponses'));
-            onStopSessionRef.current?.({ sessionId, source: 'error' });
-            break;
-          case 'no_done':
-            clearLiveSessionAfterError(sessionId, t('chat.error.streamInterrupted'));
-            onStopSessionRef.current?.({ sessionId, source: 'error' });
-            break;
-          case 'aborted':
-            // Already handled elsewhere via abort signal.
-            break;
-        }
-      }
     },
     [
       clearLiveSessionAfterError,
@@ -1419,6 +1455,14 @@ export function useChatSessions(options: UseChatSessionsOptions = {}) {
       const wasStreaming = !!(
         abortControllerRef.current && streamingSessionIdRef.current === sessionId
       );
+      if (
+        isLiveSession &&
+        (options.source === 'manual_stop' ||
+          options.source === 'soft_close_confirmed' ||
+          options.source === 'scene_switch')
+      ) {
+        onLiveSessionStoppingRef.current?.(options.source);
+      }
 
       // Retire presentation work before callers start another session. An action
       // already inside ActionEngine cannot be cancelled, so wait for it to settle.
@@ -1821,6 +1865,10 @@ export function useChatSessions(options: UseChatSessionsOptions = {}) {
           senderAvatar: USER_AVATAR,
           originalRole: 'user',
           createdAt: now,
+          ...(options.inputSource ? { inputSource: options.inputSource } : {}),
+          ...(options.transcriptionCallIds?.length
+            ? { transcriptionCallIds: [...options.transcriptionCallIds] }
+            : {}),
         },
       };
 

@@ -37,7 +37,10 @@ const REGISTRY_SOURCES: readonly RegistrySource[] = [
   { file: 'lib/audio/constants.ts', declarations: ['TTS_PROVIDERS', 'ASR_PROVIDERS'] },
   { file: 'lib/media/image-providers.ts', declarations: ['IMAGE_PROVIDERS'] },
   { file: 'lib/media/video-providers.ts', declarations: ['VIDEO_PROVIDERS'] },
+  { file: 'lib/server/media/image-registry.ts', declarations: ['IMAGE_REGISTRY'] },
+  { file: 'lib/server/media/video-registry.ts', declarations: ['VIDEO_REGISTRY'] },
   { file: 'lib/web-search/constants.ts', declarations: ['WEB_SEARCH_PROVIDERS'] },
+  { file: 'lib/web-fetch/registry.ts', declarations: ['WEB_FETCH_PROVIDERS'] },
   { file: 'lib/pdf/constants.ts', declarations: ['PDF_PROVIDERS'] },
   {
     file: 'lib/document/extractors/manifest.ts',
@@ -56,6 +59,9 @@ const PACKAGE_EXPORT_SOURCES = [
  * places where concrete provider knowledge belongs.
  */
 const PROVIDER_NEUTRAL_FILES = [
+  'lib/server/generation/run/engine.ts',
+  'lib/server/generation/run/failure-code.ts',
+  'lib/server/agent-runtime/scene-tts.ts',
   // LLM stage routing and agent driver
   'lib/server/model-routes.ts',
   'lib/server/resolve-model.ts',
@@ -63,7 +69,6 @@ const PROVIDER_NEUTRAL_FILES = [
   // NOTE: lib/server/agent-runtime/agent-driver-model.ts is not on main yet.
   // Add it back here the moment the agent driver lands on main so the neutral
   // driver surface is guarded from day one.
-  'lib/orchestration/ai-sdk-adapter.ts',
   // Capability routes
   'app/api/generate/tts/route.ts',
   'app/api/generate/voice/route.ts',
@@ -80,6 +85,7 @@ const PROVIDER_NEUTRAL_FILES = [
   'lib/server/generation/steps/research.ts',
   'lib/server/generation/steps/material-analysis.ts',
   'lib/audio/voice-registration-client.ts',
+  'lib/server/agent-runtime/fetch-url.ts',
   'lib/web-search/index.ts',
   'lib/server/web-search-config.ts',
   // Registry-based document dispatch
@@ -99,18 +105,11 @@ const PROVIDER_NEUTRAL_FILES = [
  */
 const TEMPORARY_ALLOWLIST: readonly AllowedLeak[] = [
   {
-    file: 'lib/server/resolve-model.ts',
-    vendor: 'bedrock',
-    token: "'bedrock'",
-    count: 2,
-    reason: 'Temporary: server-managed credential policy is still encoded in model resolution.',
-  },
-  {
-    file: 'lib/server/resolve-model.ts',
-    vendor: 'bedrock',
-    token: "'Amazon Bedrock must be enabled by the server operator before it can be used.'",
+    file: 'lib/server/generation/run/engine.ts',
+    vendor: 'pg',
+    token: "'@openmaic/storage/document/pg'",
     count: 1,
-    reason: 'Temporary: the matching provider-specific policy error has not moved to an adapter.',
+    reason: 'Existing storage Queryable type import; not audio provider policy.',
   },
   {
     file: 'app/api/generate/voice/route.ts',
@@ -170,15 +169,17 @@ const TEMPORARY_VENDOR_DEBT: readonly AllowedVendorDebt[] = [
     'lib/server/provider-config.ts',
     'Temporary: provider configuration is still a mixed catalog and resolver composition root.',
     [
-      ['qwen', 20],
-      ['openai', 23],
+      // Includes the retired grouping sentinel import and exact migration comparison.
+      ['qwen', 22],
+      ['openai', 9],
       ['azure', 6],
       ['atlascloud', 2],
       ['anthropic', 2],
       ['google', 4],
-      ['deepseek', 2],
-      ['kimi', 2],
-      ['minimax', 13],
+      // The TTS_/ASR_DEEPSEEK env maps.
+      ['deepseek', 8],
+      ['kimi', 4],
+      ['minimax', 10],
       ['glm', 6],
       ['siliconflow', 2],
       ['doubao', 6],
@@ -186,35 +187,34 @@ const TEMPORARY_VENDOR_DEBT: readonly AllowedVendorDebt[] = [
       ['grok', 6],
       ['tencent', 4],
       ['hunyuan', 3],
-      ['xiaomi', 3],
+      // TTS_XIAOMI/ASR_XIAOMI in the provider-config env maps (#1432 follow-up).
+      ['xiaomi', 7],
       ['tokendance', 2],
-      ['ollama', 3],
-      ['lemonade', 12],
-      ['bedrock', 29],
-      ['voxcpm', 3],
+      ['ollama', 2],
+      ['lemonade', 8],
+      ['bedrock', 3],
+      ['voxcpm', 2],
       ['elevenlabs', 2],
       ['whisper', 1],
-      ['funasr', 3],
-      ['unpdf', 2],
-      ['mineru', 5],
+      ['funasr', 2],
       ['seedream', 2],
       ['banana', 2],
       ['nano', 2],
       ['seedance', 2],
       ['kling', 2],
-      ['veo', 2],
       ['happyhorse', 2],
-      ['tavily', 7],
-      ['exa', 5],
-      ['bocha', 5],
-      ['brave', 3],
-      ['baidu', 5],
-      ['claude', 5],
-      ['searxng', 3],
+      ['tavily', 2],
+      ['exa', 2],
+      ['firecrawl', 2],
+      ['bocha', 2],
+      ['brave', 2],
+      ['baidu', 2],
+      ['claude', 2],
+      ['searxng', 2],
       ['browser-native-tts', 2],
       ['browser-native', 3],
       ['comfyui', 2],
-      ['alidocmind', 14],
+      ['alidocmind', 6],
     ],
   ),
   ...groupedDebt(
@@ -229,7 +229,7 @@ const TEMPORARY_VENDOR_DEBT: readonly AllowedVendorDebt[] = [
     'lib/server/generation/steps/narration.ts',
     'Temporary: TTS request preparation has not moved behind adapters.',
     [
-      ['qwen', 7],
+      ['qwen', 5],
       ['voxcpm', 11],
       ['browser-native-tts', 2],
       ['browser-native', 2],
@@ -238,7 +238,7 @@ const TEMPORARY_VENDOR_DEBT: readonly AllowedVendorDebt[] = [
   ...groupedDebt(
     'app/api/generate/voice/route.ts',
     'Temporary: local-only voice deletion status remains in the neutral route.',
-    [['local', 3]],
+    [['local', 2]],
   ),
   ...groupedDebt(
     'lib/server/generation/steps/material-analysis.ts',
@@ -249,11 +249,6 @@ const TEMPORARY_VENDOR_DEBT: readonly AllowedVendorDebt[] = [
       ['ffmpeg', 2],
       ['local', 2],
     ],
-  ),
-  ...groupedDebt(
-    'app/api/generate/voice/route.ts',
-    'Temporary: local-profile deletion semantics have not moved behind the registration adapter.',
-    [['local', 3]],
   ),
   ...groupedDebt(
     'lib/document/extractors/media-registry.ts',
@@ -273,7 +268,9 @@ const TEMPORARY_VENDOR_DEBT: readonly AllowedVendorDebt[] = [
     'lib/web-search/index.ts',
     'Temporary: web-search execution still uses a central provider switch.',
     [
-      ['baidu', 9],
+      ['deepseek', 4],
+      ['kimi', 4],
+      ['baidu', 4],
       ['bocha', 4],
       ['brave', 4],
       ['claude', 7],
@@ -282,22 +279,26 @@ const TEMPORARY_VENDOR_DEBT: readonly AllowedVendorDebt[] = [
       ['searxng', 4],
       ['tavily', 4],
       ['exa', 4],
+      ['firecrawl', 4],
     ],
   ),
   ...groupedDebt(
     'lib/server/web-search-config.ts',
     'Temporary: web-search URL and option validation are still provider-specific.',
     [
-      ['baidu', 8],
+      ['deepseek', 1],
+      ['kimi', 1],
+      ['baidu', 2],
       ['tavily', 3],
       ['bocha', 7],
       ['brave', 4],
-      ['claude', 3],
+      ['claude', 2],
       ['anthropic', 2],
       ['minimax', 9],
       ['doubao', 1],
-      ['searxng', 2],
+      ['searxng', 1],
       ['exa', 3],
+      ['firecrawl', 3],
     ],
   ),
   ...groupedDebt(
@@ -325,8 +326,11 @@ const GENERIC_ID_PARTS = new Set([
   'image',
   'media',
   'native',
+  'ocr',
   'pdf',
   'plain',
+  'plan',
+  'pptx',
   'search',
   'text',
   'tts',
@@ -391,6 +395,8 @@ function deriveVendorVocabulary(readSource: (file: string) => string): string[] 
   const terms = new Set<string>();
 
   for (const providerId of providerIds) {
+    // The keyless builtin reader is an implementation category, not a vendor.
+    if (providerId === 'builtin') continue;
     const distinctiveParts = providerId
       .split(/[^a-z0-9]+/u)
       .filter((part) => part.length >= 3 && !GENERIC_ID_PARTS.has(part));

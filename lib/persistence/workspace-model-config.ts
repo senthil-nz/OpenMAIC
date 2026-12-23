@@ -155,7 +155,7 @@ export async function saveWorkspaceModelConfig(
   const ownerId = settingsOwnerKey(requestOwnerId);
   const { config, issues } = checkModelConfigShape(next);
   if (!config) throw new WorkspaceConfigInvalidError(issues);
-  const deploymentOnly = (['lock', 'allowUserKeys'] as const).filter(
+  const deploymentOnly = (['lock', 'allowUserKeys', 'sandbox'] as const).filter(
     (key) => config[key] !== undefined,
   );
   if (deploymentOnly.length) {
