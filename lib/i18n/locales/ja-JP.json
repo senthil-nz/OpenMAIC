@@ -338,7 +338,8 @@
   },
   "voice": {
     "startListening": "音声入力",
-    "stopListening": "録音を停止"
+    "stopListening": "録音を停止",
+    "missingForLanguage": "No {{language}} voice is installed on this device, so narration may sound wrong. Add a {{language}} voice in your system's speech settings, or open this course in Chrome or Edge."
   },
   "stage": {
     "currentScene": "現在のシーン",

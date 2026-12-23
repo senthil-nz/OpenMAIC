@@ -338,7 +338,8 @@
   },
   "voice": {
     "startListening": "Entrada por voz",
-    "stopListening": "Parar gravação"
+    "stopListening": "Parar gravação",
+    "missingForLanguage": "No {{language}} voice is installed on this device, so narration may sound wrong. Add a {{language}} voice in your system's speech settings, or open this course in Chrome or Edge."
   },
   "edit": {
     "undo": "Desfazer",

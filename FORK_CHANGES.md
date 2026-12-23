@@ -22,6 +22,7 @@ All changes here are fork-only and are not sent upstream. Add a row to the table
 | [#6](https://github.com/senthil-nz/OpenMAIC/pull/6) | Viewer: Linux deployment without Docker, narration voices, reverse-proxy fix | 2026-10-28 | Merged |
 | [#7](https://github.com/senthil-nz/OpenMAIC/pull/7) | Classroom layout for phones | 2026-10-28 | Dropped in #8: upstream ships its own |
 | [#8](https://github.com/senthil-nz/OpenMAIC/pull/8) | Sync with upstream release v1.7.1 | 2026-12-23 | Merged |
+| [#9](https://github.com/senthil-nz/OpenMAIC/pull/9) | Notice when the device has no voice for the narrated language | 2026-12-24 | Merged |
 
 ## Merged changes
 
@@ -177,6 +178,14 @@ All changes here are fork-only and are not sent upstream. Add a row to the table
 - **New upstream tables:** `asset_root_refs`, `asset_blob_stages` and `asset_prefixed_bytes` stay out of viewer snapshots: roots only keep media alive for the collector and never make it readable, stages are uploads in progress, prefixed bytes are sandbox data. PBL v3 and sandbox tables are learner and authoring state.
 - **Checked:** the authoring server ran v1.7.1 against a copy of the local database (migrations applied once, courses open, student login, role limits and logout); a viewer imported a snapshot from that copy; upstream's phone classroom at 375 × 812.
 - **Tests:** 38 of 20,612 failed in a full run on this machine; all but one also fail on clean v1.7.1 or with the local `openmaic.yml` in place, and the one (`tests/pbl/v3/beta-clarity.test.ts`, which wants every language to translate the PBL step names) is fixed by translating those names into Tamil. 4 tests in `tests/workbench/material-seed-cold.test.ts` fail on clean v1.7.1 as well, and date tests need `TZ=UTC` (the machine is UTC+13).
+
+### #9 Notice when the device has no voice for the narrated language
+
+- **PR:** https://github.com/senthil-nz/OpenMAIC/pull/9 (branch `feat/missing-voice-notice`)
+- **What:** browser narration picks an installed voice by the text's language. On a device with none for that language (no Tamil voice on many Linux installs, or in browsers that expose only the system's local voices) the browser read the text with another language's voice and it came out wrong, with no hint why. The player now shows a warning once per language and page: "No Tamil voice is installed on this device…", naming the language in the interface language and saying how to add a voice or which browser to use. It stays quiet while the voice list is still loading, matches voices by language rather than region (`ta-LK` serves `ta-IN`), and says nothing when a voice was chosen explicitly.
+- **Files added (fork-owned):** `lib/audio/missing-voice-notice.ts`, `tests/audio/missing-voice-notice.test.ts`
+- **Upstream files changed:** `lib/audio/browser-speech-player.ts` (one marked import and one line in `speakCurrent()`), the 13 interface locale files (`voice.missingForLanguage`; Tamil translated, the others English until the translation follow-up).
+- **Likely conflicts on resync:** upstream edits to how `speakCurrent()` applies the resolved voice. Keep the `else noticeMissingVoice(...)` line after `if (voice) utterance.voice = voice;`.
 
 ## Unmerged work
 

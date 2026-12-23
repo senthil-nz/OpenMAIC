@@ -338,7 +338,8 @@
   },
   "voice": {
     "startListening": "குரல் உள்ளீடு",
-    "stopListening": "பதிவை நிறுத்து"
+    "stopListening": "பதிவை நிறுத்து",
+    "missingForLanguage": "No {{language}} voice is installed on this device, so narration may sound wrong. Add a {{language}} voice in your system's speech settings, or open this course in Chrome or Edge."
   },
   "stage": {
     "currentScene": "தற்போதைய காட்சி",
