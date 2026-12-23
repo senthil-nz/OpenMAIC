@@ -1,6 +1,7 @@
 'use client';
 
-import { useState, useCallback } from 'react';
+import { setExportBusy, useExportBusy } from '@/lib/store/export-busy';
+import { useCallback } from 'react';
 import { saveAs } from 'file-saver';
 import { toast } from 'sonner';
 import { useStageStore } from '@/lib/store/stage';
@@ -8,6 +9,7 @@ import { useI18n } from '@/lib/hooks/use-i18n';
 import { createLogger } from '@/lib/logger';
 import type { Scene } from '@/lib/types/stage';
 import type { LegacySpeechAction } from '@/lib/types/action';
+import { useExporterSdk } from './exporter-sdk-provider';
 import {
   STANDALONE_PLAYER_STRING_KEYS,
   type StandalonePlayerStrings,
@@ -62,7 +64,8 @@ export interface ExportHtmlOptions {
 }
 
 export function useExportHtml() {
-  const [exporting, setExporting] = useState(false);
+  const exporting = useExportBusy('html');
+  const useSdk = useExporterSdk();
   const { t, locale } = useI18n();
 
   const exportStandaloneHtml = useCallback(
@@ -70,7 +73,7 @@ export function useExportHtml() {
       const { stage, scenes } = useStageStore.getState();
       if (!stage?.id || scenes.length === 0) return;
 
-      setExporting(true);
+      setExportBusy('html', true);
       const toastId = toast.loading(t('export.exporting'));
 
       try {
@@ -99,6 +102,7 @@ export function useExportHtml() {
           lang: locale,
           classroomUrl,
           includeNarration,
+          useExporterSdk: useSdk,
           // Too large for one file: the page plus its media folders, zipped.
           format: 'auto',
           zipReadme: t('export.htmlZipReadme'),
@@ -172,10 +176,10 @@ export function useExportHtml() {
         log.error('Standalone HTML export failed:', error);
         toast.error(t('export.exportFailed'), { id: toastId });
       } finally {
-        setExporting(false);
+        setExportBusy('html', false);
       }
     },
-    [t, locale],
+    [t, locale, useSdk],
   );
 
   return { exporting, exportStandaloneHtml };

@@ -285,6 +285,7 @@ export async function analyzeMaterial(
             providerId: requestConfig.providerId || '',
             // Local transcription uses the asr slot's connection.
             ...(services.asr ? { asr: services.asr } : {}),
+            ...(services.asrError ? { asrError: services.asrError } : {}),
             apiKey: mediaManaged ? undefined : requestConfig.apiKey || undefined,
             baseUrl: mediaManaged ? mediaManagedCreds?.baseUrl : mediaClientBaseUrl,
             accessKeyId: mediaManaged
@@ -295,7 +296,7 @@ export async function analyzeMaterial(
               : requestConfig.accessKeySecret || undefined,
             // Env fallback is a last resort for a managed provider whose creds
             // weren't resolved above (defensive; resolver already covers env+YAML).
-            allowEnvFallback: mediaManaged,
+            allowEnvFallback: false,
           },
     });
     trace.resolvedProviderId = mediaArtifact.metadata.providerId || requestConfig.providerId || '';
@@ -458,7 +459,7 @@ export async function analyzeMaterial(
       : requestConfig.accessKeySecret || undefined,
     // Env fallback is a last resort for a managed provider (defensive; the
     // resolver already covers env+YAML).
-    allowEnvFallback: managed,
+    allowEnvFallback: false,
     managed,
   };
 

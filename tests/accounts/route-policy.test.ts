@@ -99,6 +99,7 @@ describe('route policy', () => {
       '/api/persistence/documents/stage-1/scenes/s1',
       '/api/stages/stage-1',
       '/api/stages/stage-1/scenes',
+      '/api/stages/stage-1/roster',
       '/api/stage-meta/stage-1',
       '/api/classroom-media/stage-1/audio/a.mp3',
       '/classroom/stage-1',

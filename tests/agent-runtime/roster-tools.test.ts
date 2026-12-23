@@ -16,6 +16,7 @@
  *    generate_roster.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Value } from 'typebox/value';
 
 import type { AgentTool } from '@earendil-works/pi-agent-core';
 import type { GeneratedAgentConfig } from '@openmaic/dsl';
@@ -23,6 +24,7 @@ import type { GeneratedAgentConfig } from '@openmaic/dsl';
 import {
   buildRosterTools,
   ROSTER_TOOL_NAMES,
+  ROSTER_TOOLS_PROMPT,
   type CourseDocument,
   type CourseStore,
 } from '@/lib/server/agent-runtime/roster-tools';
@@ -31,6 +33,11 @@ import { withOwnerStageAuthorization } from '@/lib/server/agent-runtime/course-t
 const mocks = vi.hoisted(() => ({
   enabledServerTTSProviderIds: vi.fn(),
   resolveTTSApiKey: vi.fn(),
+  listAccountVoices: vi.fn().mockResolvedValue([]),
+}));
+
+vi.mock('@/lib/server/audio/account-voices', () => ({
+  listAccountVoicesForConnection: mocks.listAccountVoices,
 }));
 
 vi.mock('@/lib/server/provider-config', async (importOriginal) => {
@@ -178,6 +185,106 @@ describe('set_roster', () => {
       delivery: 'calm',
     });
     expect(doc?.stage?.agentIds).toEqual(roster?.map((agent) => agent.id));
+  });
+
+  // Codex P2 on PR #1908: set_roster must advertise and persist language-independent
+  // voiceDesign.gender. A Chinese identity like 「年轻女性学生」 has no English
+  // male/female fallback, so dropping gender on rewrite sends fallbacks back to
+  // the index pick and can mismatch catalogue gender again.
+  it('persists language-independent voiceDesign.gender for non-English identities', async () => {
+    const store = makeStore(makeDoc());
+    const result = await runTool(store, 'set_roster', {
+      stageId: 'stage-test',
+      agents: [
+        {
+          name: '林老师',
+          role: 'teacher',
+          persona: '耐心引导，从已知出发。',
+          voiceDesign: {
+            identity: '中年男教师',
+            gender: 'male',
+            texture: '沉稳低沉',
+            delivery: '从容鼓励',
+          },
+        },
+        {
+          name: '小雨',
+          role: 'student',
+          persona: '好奇爱问。',
+          voiceDesign: {
+            identity: '年轻女性学生',
+            gender: 'female',
+            texture: '清亮轻快',
+            delivery: '活泼认真',
+          },
+        },
+        { name: '阿杰', role: 'student', persona: '认真听讲。' },
+      ],
+    });
+
+    expect(result.isError).toBeUndefined();
+    const roster = (await store.loadDocument('stage-test'))?.stage?.generatedAgentConfigs ?? [];
+    expect(roster[0]?.voiceDesign).toEqual({
+      identity: '中年男教师',
+      gender: 'male',
+      texture: '沉稳低沉',
+      delivery: '从容鼓励',
+    });
+    expect(roster[1]?.voiceDesign).toEqual({
+      identity: '年轻女性学生',
+      gender: 'female',
+      texture: '清亮轻快',
+      delivery: '活泼认真',
+    });
+    // Schema and runner guidance must advertise gender so a schema-following
+    // rewrite cannot omit it for course-language identities.
+    const tools = buildTools({ store });
+    const setRoster = tools.find((tool) => tool.name === 'set_roster');
+    expect(JSON.stringify(setRoster?.parameters)).toContain('"gender"');
+    expect(ROSTER_TOOLS_PROMPT).toMatch(/voiceDesign\.gender|gender to "male"/);
+  });
+
+  it('requires gender whenever set_roster voiceDesign is present', () => {
+    const setRoster = buildTools().find((tool) => tool.name === 'set_roster');
+    expect(setRoster).toBeDefined();
+    const teacher = { name: '林老师', role: 'teacher', persona: '耐心引导，从已知出发。' };
+    const student = { name: '小雨', role: 'student', persona: '好奇爱问。' };
+    const voiceDesign = {
+      identity: '年轻女性学生',
+      texture: '清亮轻快',
+      delivery: '活泼认真',
+    };
+    expect(
+      Value.Check(setRoster!.parameters, {
+        stageId: 'stage-test',
+        agents: [teacher, { ...student, voiceDesign: { ...voiceDesign, gender: 'female' } }],
+      }),
+    ).toBe(true);
+    expect(
+      Value.Check(setRoster!.parameters, {
+        stageId: 'stage-test',
+        agents: [teacher, { ...student, voiceDesign: { ...voiceDesign, gender: 'male' } }],
+      }),
+    ).toBe(true);
+    // voiceDesign stays optional; a design without gender is not schema-valid.
+    expect(
+      Value.Check(setRoster!.parameters, {
+        stageId: 'stage-test',
+        agents: [teacher, student],
+      }),
+    ).toBe(true);
+    expect(
+      Value.Check(setRoster!.parameters, {
+        stageId: 'stage-test',
+        agents: [teacher, { ...student, voiceDesign }],
+      }),
+    ).toBe(false);
+    expect(
+      Value.Check(setRoster!.parameters, {
+        stageId: 'stage-test',
+        agents: [teacher, { ...student, voiceDesign: { ...voiceDesign, gender: '女性' } }],
+      }),
+    ).toBe(false);
   });
 
   it('rejects fewer than 2 agents', async () => {
@@ -365,6 +472,104 @@ describe('set_roster', () => {
     expect(result.details?.error).toBe('voice-not-in-catalog');
     expect((await store.loadDocument('stage-test'))?.stage?.generatedAgentConfigs).toBeUndefined();
   });
+
+  it('accepts a catalogue voice whose gender matches voiceDesign.gender', async () => {
+    mocks.enabledServerTTSProviderIds.mockReturnValue(['openai-tts']);
+    const store = makeStore(makeDoc());
+    const result = await runTool(store, 'set_roster', {
+      stageId: 'stage-test',
+      agents: [
+        { name: '林老师', role: 'teacher', persona: '耐心引导。' },
+        {
+          name: '小雨',
+          role: 'student',
+          persona: '好奇爱问。',
+          voice: 'openai-tts::nova',
+          voiceDesign: {
+            identity: '年轻女性学生',
+            gender: 'female',
+            texture: '清亮',
+            delivery: '轻快',
+          },
+        },
+      ],
+    });
+
+    expect(result.isError).toBeUndefined();
+    const roster = (await store.loadDocument('stage-test'))?.stage?.generatedAgentConfigs ?? [];
+    expect(roster[1]?.voiceConfig).toEqual({ providerId: 'openai-tts', voiceId: 'nova' });
+    expect(roster[1]?.voiceDesign?.gender).toBe('female');
+  });
+
+  it('accepts a neutral or unknown voice gender and a binding with no voiceDesign.gender', async () => {
+    mocks.enabledServerTTSProviderIds.mockReturnValue(['openai-tts']);
+    const store = makeStore(makeDoc());
+    const femaleDesign = {
+      identity: '年轻女性学生',
+      gender: 'female' as const,
+      texture: '清亮',
+      delivery: '轻快',
+    };
+    const neutral = await runTool(store, 'set_roster', {
+      stageId: 'stage-test',
+      agents: [
+        { name: '林老师', role: 'teacher', persona: '耐心引导。' },
+        {
+          name: '小雨',
+          role: 'student',
+          persona: '好奇爱问。',
+          voice: 'openai-tts::alloy',
+          voiceDesign: femaleDesign,
+        },
+      ],
+    });
+    expect(neutral.isError).toBeUndefined();
+    expect(
+      (await store.loadDocument('stage-test'))?.stage?.generatedAgentConfigs?.[1]?.voiceConfig,
+    ).toEqual({ providerId: 'openai-tts', voiceId: 'alloy' });
+
+    const unknown = await runTool(
+      store,
+      'set_roster',
+      {
+        stageId: 'stage-test',
+        agents: [
+          { name: '林老师', role: 'teacher', persona: '耐心引导。' },
+          {
+            name: '小雨',
+            role: 'student',
+            persona: '好奇爱问。',
+            voice: 'openai-tts::session-voice',
+            voiceDesign: femaleDesign,
+          },
+        ],
+      },
+      {
+        registeredVoices: [{ providerId: 'openai-tts', voiceId: 'session-voice', name: 'Session' }],
+      },
+    );
+    expect(unknown.isError).toBeUndefined();
+    expect(
+      (await store.loadDocument('stage-test'))?.stage?.generatedAgentConfigs?.[1]?.voiceConfig,
+    ).toEqual({ providerId: 'openai-tts', voiceId: 'session-voice' });
+
+    const noDesignGender = await runTool(store, 'set_roster', {
+      stageId: 'stage-test',
+      agents: [
+        {
+          name: '林老师',
+          role: 'teacher',
+          persona: '耐心引导。',
+          voice: 'openai-tts::echo',
+        },
+        { name: '小雨', role: 'student', persona: '好奇爱问。' },
+      ],
+    });
+    expect(noDesignGender.isError).toBeUndefined();
+    expect(
+      (await store.loadDocument('stage-test'))?.stage?.generatedAgentConfigs?.[0]?.voiceConfig,
+    ).toEqual({ providerId: 'openai-tts', voiceId: 'echo' });
+  });
 });
 
 describe('list_voices', () => {
@@ -532,5 +737,234 @@ describe('roster tool registry', () => {
     expect(names).toContain('set_roster');
     expect(names).toContain('list_voices');
     expect(names).not.toContain('generate_roster');
+  });
+});
+
+it('shares a successful account lookup only within its runner and binds newly registered voices', async () => {
+  const connection = {
+    providerId: 'minimax-tts',
+    managed: false,
+    apiKey: 'test-workspace-key',
+    userEndpoint: false,
+    origin: 'configuration',
+  };
+  const store = makeStore(makeDoc());
+  const registeredVoices: Array<{
+    providerId: string;
+    voiceId: string;
+    name: string;
+    kind: 'clone';
+  }> = [];
+  const tools = buildTools({ store, ttsConnection: connection, registeredVoices });
+  const list = tools.find((tool) => tool.name === 'list_voices')!;
+  const set = tools.find((tool) => tool.name === 'set_roster')!;
+  const listBindings = async () => {
+    const { details } = (await list.execute('list', {} as never)) as ToolResultShape;
+    return (details?.voices as Array<{ binding: string }>).map((v) => v.binding);
+  };
+  mocks.listAccountVoices
+    .mockRejectedValueOnce(new Error('Account listing unavailable'))
+    .mockResolvedValueOnce([
+      { id: 'female-yujie', name: 'Duplicate', kind: 'system' },
+      { id: 'remote-voice', name: 'Studio', kind: 'designed' },
+    ])
+    .mockResolvedValueOnce([{ id: 'second-account', name: 'Second', kind: 'clone' }]);
+  expect(await listBindings()).toContain('minimax-tts::female-yujie');
+  const second = await listBindings();
+  expect(second).toContain('minimax-tts::remote-voice');
+  expect(second.filter((id) => id === 'minimax-tts::female-yujie')).toHaveLength(1);
+  registeredVoices.push({
+    providerId: 'minimax-tts',
+    voiceId: 'session-voice',
+    name: 'Fresh',
+    kind: 'clone',
+  });
+  await set.execute('bind', {
+    stageId: 'stage-test',
+    agents: [
+      llmAgent({ voice: 'minimax-tts::remote-voice' }),
+      llmAgent({ name: 'Student', role: 'student', voice: 'minimax-tts::session-voice' }),
+    ],
+  } as never);
+  const agents = (await store.loadDocument('stage-test'))?.stage.generatedAgentConfigs;
+  expect(agents?.map((agent) => agent.voiceConfig?.voiceId)).toEqual([
+    'remote-voice',
+    'session-voice',
+  ]);
+
+  const other = await runTool(
+    makeStore(makeDoc()),
+    'list_voices',
+    {},
+    {
+      ttsConnection: { ...connection, apiKey: 'other-workspace-key' },
+    },
+  );
+  const otherIds = (other.details?.voices as Array<{ voiceId: string }>).map((v) => v.voiceId);
+  expect(otherIds).toContain('second-account');
+  expect(otherIds).not.toContain('remote-voice');
+});
+
+it.each(['openai-tts'])(
+  'uses a replacement catalogue in list_voices and set_roster for %s',
+  async (providerId) => {
+    const ttsConnection = {
+      providerId,
+      apiKey: 'test-key',
+      managed: true,
+      userEndpoint: false,
+      origin: 'configuration',
+      voices: [{ id: 'vivian', name: 'Vivian' }],
+    };
+    const store = makeStore(makeDoc());
+    const listed = await runTool(store, 'list_voices', {}, { ttsConnection });
+    expect(
+      (listed.details?.voices as Array<{ binding: string }>).map((voice) => voice.binding),
+    ).toEqual([`${providerId}::vivian`]);
+    const result = await runTool(
+      store,
+      'set_roster',
+      {
+        stageId: 'stage-test',
+        agents: [
+          {
+            name: 'Teacher',
+            role: 'teacher',
+            persona: 'Patient teacher.',
+            voice: `${providerId}::vivian`,
+          },
+          { name: 'Student', role: 'student', persona: 'Curious learner.' },
+        ],
+      },
+      { ttsConnection },
+    );
+    expect(result.isError).toBeUndefined();
+  },
+);
+
+it.each([false, true])(
+  'honors the explicit ElevenLabs catalogue when a session clone is listed: %s',
+  async (listedClone) => {
+    const providerId = 'elevenlabs-tts';
+    const clone = { providerId, voiceId: 'session-clone', name: 'Session clone', kind: 'clone' };
+    const voices = [{ id: 'configured', name: 'Configured' }];
+    if (listedClone) voices.push({ id: clone.voiceId, name: clone.name });
+    const deps = {
+      ttsConnection: {
+        providerId,
+        voices,
+        apiKey: 'test-key',
+        managed: true,
+        userEndpoint: false,
+        origin: 'configuration',
+      },
+      registeredVoices: [clone],
+    };
+    const store = makeStore(makeDoc());
+    const list = await runTool(store, 'list_voices', {}, deps);
+    expect
+      .soft((list.details?.voices as Array<{ voiceId: string }>).map((v) => v.voiceId))
+      .toEqual(voices.map((v) => v.id));
+    const result = await runTool(
+      store,
+      'set_roster',
+      {
+        stageId: 'stage-test',
+        agents: [
+          llmAgent({ voice: providerId + '::' + clone.voiceId }),
+          llmAgent({ name: 'Student', role: 'student' }),
+        ],
+      },
+      deps,
+    );
+    expect(result.isError).toBe(listedClone ? undefined : true);
+    const doc = await store.loadDocument('stage-test');
+    expect(doc?.stage.generatedAgentConfigs?.[0]?.voiceConfig?.voiceId).toBe(
+      listedClone ? clone.voiceId : undefined,
+    );
+  },
+);
+
+it('keeps excluded configured Qwen voices out of roster tools while allowing registered clones', async () => {
+  const ttsConnection = {
+    providerId: 'qwen-tts',
+    apiKey: 'test-key',
+    managed: true,
+    userEndpoint: false,
+    origin: 'configuration',
+    voices: [{ id: 'vivian', name: 'Vivian' }],
+  };
+  const registeredVoices = [
+    { providerId: 'qwen-tts', voiceId: 'my-clone', name: 'My clone', kind: 'clone' },
+  ];
+  const store = makeStore(makeDoc());
+  const listed = await runTool(store, 'list_voices', {}, { ttsConnection, registeredVoices });
+  expect(
+    (listed.details?.voices as Array<{ binding: string }>).map((voice) => voice.binding),
+  ).toEqual(['qwen-tts::my-clone']);
+  const roster = (voice: string) => ({
+    stageId: 'stage-test',
+    agents: [
+      { name: 'Teacher', role: 'teacher', persona: 'Patient teacher.', voice },
+      { name: 'Student', role: 'student', persona: 'Curious learner.' },
+    ],
+  });
+  const rejected = await runTool(store, 'set_roster', roster('qwen-tts::vivian'), {
+    ttsConnection,
+    registeredVoices,
+  });
+  expect(rejected.isError).toBe(true);
+  const accepted = await runTool(store, 'set_roster', roster('qwen-tts::my-clone'), {
+    ttsConnection,
+    registeredVoices,
+  });
+  expect(accepted.isError).toBeUndefined();
+});
+
+describe('voice registration instructions and capability awareness', () => {
+  it('ROSTER_TOOLS_PROMPT does not unconditionally instruct register_voice and forbids it without a configured backend', () => {
+    expect(ROSTER_TOOLS_PROMPT).toContain(
+      'register_voice must not be attempted without a configured backend.',
+    );
+    expect(ROSTER_TOOLS_PROMPT).toContain('re-register it if voice registration is available');
+    expect(ROSTER_TOOLS_PROMPT).not.toMatch(/re-register it, bind a catalog voice/);
+  });
+
+  it('list_voices description omits voice registration when backend is unavailable and warns against attempting it', () => {
+    const tools = buildRosterTools({
+      store: makeStore(makeDoc()),
+      onCheckpoint: () => {},
+      ttsConnection: null,
+    });
+    const listVoices = tools.find((t) => t.name === 'list_voices');
+    expect(listVoices).toBeDefined();
+    expect(listVoices?.description).toContain(
+      'register_voice must not be attempted without a configured backend.',
+    );
+    expect(listVoices?.description).not.toContain(
+      'After register_voice, check this list for the clone before binding it.',
+    );
+  });
+
+  it('list_voices description preserves existing instructions when voice registration backend is available', () => {
+    const tools = buildRosterTools({
+      store: makeStore(makeDoc()),
+      onCheckpoint: () => {},
+      ttsConnection: {
+        providerId: 'qwen-tts',
+        apiKey: 'test-key',
+        managed: true,
+        userEndpoint: false,
+        origin: 'configuration',
+      },
+    });
+    const listVoices = tools.find((t) => t.name === 'list_voices');
+    expect(listVoices).toBeDefined();
+    expect(listVoices?.description).toContain(
+      'After register_voice, check this list for the clone before binding it.',
+    );
+    expect(listVoices?.description).not.toContain(
+      'register_voice must not be attempted without a configured backend.',
+    );
   });
 });

@@ -1,23 +1,25 @@
+import type { ConfiguredTTSVoice } from '@/lib/audio/types';
 /**
  * Media and tool capabilities from slot resolutions (RFC #1701, tracked in
  * #1725): text to speech, speech recognition, images, video, web search and
  * document extraction.
  *
- * The order matches language models: the configured slot (a lock, the
- * workspace's choice, or the server's default); the provider a request names
- * the old way (deprecated) only where nothing is assigned, or over a default
- * translated from the legacy variables; else a loud error. A slot turned off fails
- * whatever the request names, and under `allowUserKeys: false` the request's
- * provider is ignored.
+ * Media calls use the configured deployment or workspace slot. Resolution
+ * fails when the slot is off or unassigned.
  *
  * A connection is `managed` when its endpoint is operator configuration
  * (deployment or legacy providers), which media routes already trust. A
  * workspace provider's endpoint was typed by a user: it is validated like a
  * caller-supplied base URL, and a workspace may not set a proxy.
  */
-import { getSlot, type SlotId } from '@/lib/config/model-slots';
+import { getWebFetchProvider } from '@/lib/web-fetch/registry';
+import { isOfficialWebSearchBaseUrl, WEB_SEARCH_PROVIDERS } from '@/lib/web-search/constants';
+import type { WebSearchProviderId } from '@/lib/web-search/types';
+import { assertDeploymentModelAuthorized, selectsUpstreamModel } from './model-authorization';
+import { presetIdFor } from '@/lib/config/preset-ids';
+import { getSlot, type SlotCapability, type SlotId } from '@/lib/config/model-slots';
 import { registryDefaultBaseUrl } from '@/lib/config/provider-presets';
-import { apiError } from '@/lib/server/api-response';
+import { apiError, modelAuthorizationResponse } from '@/lib/server/api-response';
 import { InvalidOwnerCredentialError } from '@/lib/server/identity/resolve';
 import { invalidOwnerCredentialResponse } from '@/lib/server/identity/with-owner';
 
@@ -30,15 +32,14 @@ import {
   backgroundWorkspaceId,
   deploymentConfig,
   lookupSlot,
-  requestMayChoose,
-  requestProvidersAllowed,
   SlotDisabledError,
   SlotUnassignedError,
+  StaleWorkspaceSettingsError,
 } from './runtime';
 
 export { adapterOptions } from './adapter-options';
 
-/** The server-providers section whose force-off switch covers a slot. */
+/** The force-off section (`<CAP>_<VENDOR>_ENABLED=false`) that covers a slot's capability. */
 const FORCE_OFF_SECTION = {
   tts: 'tts',
   asr: 'asr',
@@ -48,8 +49,8 @@ const FORCE_OFF_SECTION = {
 } as const;
 
 /**
- * Whether the operator switched this provider off for the capability (the
- * legacy `<CAP>_<VENDOR>_ENABLED=false` switches), whoever assigns it.
+ * Whether the operator switched this provider off for the capability
+ * (`<CAP>_<VENDOR>_ENABLED=false`, see DISABLE_ENV_MAPS), whoever assigns it.
  */
 export function isForceDisabled(capability: string, registryId: string): boolean {
   const section = FORCE_OFF_SECTION[capability as keyof typeof FORCE_OFF_SECTION];
@@ -66,12 +67,16 @@ export class WorkspaceEndpointError extends Error {
 
 export type MediaSlot = Extract<
   SlotId,
-  'tts' | 'asr' | 'image' | 'video' | 'webSearch' | 'document'
+  'tts' | 'asr' | 'image' | 'video' | 'webSearch' | 'webFetch' | 'document'
 >;
 
 export interface MediaConnection {
   /** The capability's registry id (e.g. `minimax-tts`, `tavily`). */
   providerId: string;
+  /** The configured service ID, distinguishing two accounts using the same preset. */
+  serviceId?: string;
+  /** The deployment provider supplying the credential, when resolved by slot. */
+  deploymentProviderId?: string;
   /** Absent: the provider's default model. */
   modelId?: string;
   apiKey?: string;
@@ -81,6 +86,7 @@ export interface MediaConnection {
   proxy?: string;
   /** The provider's non-secret options (openmaic.yml `options`): its adapter's settings. */
   options?: Record<string, string | number | boolean>;
+  voices?: ConfiguredTTSVoice[];
   /** The provider is operator configuration (deployment or server providers). */
   managed: boolean;
   /**
@@ -88,12 +94,8 @@ export interface MediaConnection {
    * it runs under the strict public-network policy.
    */
   userEndpoint: boolean;
-  /**
-   * Where the connection came from: the configuration, the request (the
-   * deprecated fields), or a server default translated from the legacy
-   * variables (to which the legacy model pins still apply).
-   */
-  origin: 'configuration' | 'request' | 'default';
+  /** Whether the connection came from a configured slot or a legacy default. */
+  origin: 'configuration' | 'default';
 }
 
 /**
@@ -118,13 +120,30 @@ export function isLocalEndpoint(url: string): boolean {
   );
 }
 
+/** Only registry-approved tool endpoints may receive a workspace's key. */
+export function acceptsWorkspaceToolBaseUrl(
+  capability: SlotCapability,
+  registryId: string,
+  baseUrl?: string,
+): boolean {
+  if (!baseUrl) return false;
+  if (capability === 'webFetch') {
+    return !!getWebFetchProvider(registryId)?.acceptsWorkspaceBaseUrl?.(baseUrl);
+  }
+  return (
+    capability === 'webSearch' &&
+    !!WEB_SEARCH_PROVIDERS[registryId as WebSearchProviderId]?.officialBaseUrls?.length &&
+    isOfficialWebSearchBaseUrl(registryId, baseUrl)
+  );
+}
+
 async function fromTarget(
   slot: MediaSlot,
   target: ResolvedModelTarget,
   origin: MediaConnection['origin'],
 ): Promise<MediaConnection> {
-  // While the legacy <CAP>_<VENDOR>_ENABLED=false switches are in effect, a
-  // provider the operator switched off stays off whoever assigns it.
+  // A provider the operator switched off with <CAP>_<VENDOR>_ENABLED=false
+  // stays off whoever assigns it.
   if (isForceDisabled(slot, target.registryId)) {
     throw new SlotDisabledError(slot);
   }
@@ -140,7 +159,10 @@ async function fromTarget(
         'A proxy can only be configured by the deployment (openmaic.yml)',
       );
     }
-    if (target.customBaseUrl) {
+    if (
+      target.customBaseUrl &&
+      !acceptsWorkspaceToolBaseUrl(getSlot(slot).capability, target.registryId, target.baseUrl)
+    ) {
       throw new WorkspaceEndpointError(
         `A custom endpoint for ${slot} can only be configured by the deployment (openmaic.yml)`,
       );
@@ -156,16 +178,19 @@ async function fromTarget(
   }
   return {
     providerId: target.registryId,
+    serviceId: target.providerId,
+    ...(managed ? { deploymentProviderId: target.providerId } : {}),
     ...(target.modelId !== undefined ? { modelId: target.modelId } : {}),
     ...(target.apiKey !== undefined ? { apiKey: target.apiKey } : {}),
     ...(target.baseUrl !== undefined ? { baseUrl: target.baseUrl } : {}),
     ...(target.credentials !== undefined ? { credentials: target.credentials } : {}),
     ...(target.proxy !== undefined ? { proxy: target.proxy } : {}),
+    ...(target.voices !== undefined ? { voices: target.voices } : {}),
     ...(target.options !== undefined ? { options: target.options } : {}),
     managed,
     // A workspace provider reaches only its preset's own public endpoint (a
     // custom one and a local-default preset are refused above), exactly the
-    // endpoint a deployment's default would use: no user-typed endpoint, so
+    // endpoint a deployment's default would use: registry-approved endpoints, so
     // the transports keep the operator's policy.
     userEndpoint: false,
     origin,
@@ -185,25 +210,16 @@ export function mediaConnectionFor(
 
 export interface MediaSlotOptions {
   workspaceId: string | null;
-  /**
-   * The provider the request names the old way, or undefined when it names
-   * none. Consulted only where requestMayChoose says so.
-   */
-  legacyRequest?: () => Promise<MediaConnection | undefined>;
+  /** Fence account management operations to the workspace settings the caller saw. */
+  expectedRevision?: number;
 }
 
 /** The connection for a media slot; throws when it is turned off or unassigned. */
 export async function resolveMediaSlot(
   slot: MediaSlot,
-  { workspaceId, legacyRequest }: MediaSlotOptions,
+  { workspaceId, expectedRevision }: MediaSlotOptions,
 ): Promise<MediaConnection> {
-  const resolution = await lookupSlot(slot, workspaceId);
-  // Under `allowUserKeys: false` the provider a request names is ignored:
-  // only the configuration decides.
-  if (requestMayChoose(resolution) && requestProvidersAllowed()) {
-    const requested = await legacyRequest?.();
-    if (requested) return requested;
-  }
+  const resolution = await lookupSlot(slot, workspaceId, expectedRevision);
   if (resolution.status === 'assigned') {
     const legacyDefault = resolution.source === 'default' && deploymentConfig().legacy;
     return fromTarget(slot, resolution, legacyDefault ? 'default' : 'configuration');
@@ -223,20 +239,16 @@ export async function mediaSlotAvailable(
   return (await lookupSlot(slot, workspaceId)).status === 'assigned';
 }
 
-/** A provider the request named (deprecated path) was refused with `response`. */
-export class RequestedProviderRefusedError extends Error {
-  constructor(readonly response: Response) {
-    super('the provider the request named was refused');
-    this.name = 'RequestedProviderRefusedError';
-  }
-}
-
 /**
  * The response for a resolution failure a route should answer as such (a
  * capability turned off, nothing configured, a refused credential), or
  * undefined for any other error.
  */
 export function mediaResolutionResponse(error: unknown, what: string): Response | undefined {
+  const authorization = modelAuthorizationResponse(error);
+  if (authorization) return authorization;
+  if (error instanceof StaleWorkspaceSettingsError)
+    return apiError('INVALID_REQUEST', 409, error.message);
   if (error instanceof SlotDisabledError) {
     return apiError('PROVIDER_DISABLED', 403, `${what} is turned off on this server`);
   }
@@ -244,7 +256,6 @@ export function mediaResolutionResponse(error: unknown, what: string): Response 
     return apiError('MISSING_PROVIDER', 400, `No ${what} provider is configured`);
   }
   if (error instanceof InvalidOwnerCredentialError) return invalidOwnerCredentialResponse();
-  if (error instanceof RequestedProviderRefusedError) return error.response;
   if (error instanceof WorkspaceEndpointError) return apiError('INVALID_URL', 403, error.message);
   return undefined;
 }
@@ -289,4 +300,26 @@ export async function serverMediaConnection(
     if (error instanceof SlotUnassignedError) return null;
     throw error;
   }
+}
+
+/** Check the final wire model, including model changes made for a voice. */
+export function authorizeMediaModel(
+  connection: MediaConnection,
+  slot: MediaSlot,
+  modelId: string | undefined,
+): void {
+  if (
+    !connection.managed ||
+    (!connection.apiKey && !Object.keys(connection.credentials ?? {}).length) ||
+    !modelId
+  )
+    return;
+  const capability = getSlot(slot).capability;
+  if (!selectsUpstreamModel(presetIdFor(capability, connection.providerId), capability)) return;
+  assertDeploymentModelAuthorized(
+    deploymentConfig().layer?.config,
+    connection.deploymentProviderId ?? presetIdFor(capability, connection.providerId),
+    modelId,
+    capability,
+  );
 }

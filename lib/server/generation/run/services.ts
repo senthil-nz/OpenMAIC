@@ -64,6 +64,7 @@ import {
   type SceneContentResult,
 } from '@/lib/server/generation/steps/scene-content';
 import { getMaterialByteStore } from '@/lib/server/materials/bytes';
+import { imagesAreInline, inlineRemoteImages } from '@/lib/server/materials/inline-images';
 import {
   awaitOwnerMaterialExtractions,
   bundleTruncation,
@@ -84,9 +85,9 @@ import { LLM_STAGES, type LlmStage } from '@/lib/server/model-routes';
 import { getParallelSceneConcurrency } from '@/lib/server/provider-config';
 import { resolveModel, type ResolvedModel } from '@/lib/server/resolve-model';
 import { storeGeneratedAsset } from '@/lib/server/store-generated-asset';
-import { DEFAULT_WEB_SEARCH_PROVIDER_ID } from '@/lib/web-search/constants';
 import { resolveWebSearchConnection } from '@/lib/server/web-search-config';
 
+import { STEP_DEADLINES_MS } from './deadline';
 import { ownerAssetExists } from './media';
 import type { RunNarrationTarget } from './narration-voice';
 
@@ -376,42 +377,78 @@ export const defaultRunStepServices: RunStepServices = {
     );
     const byteStore = getMaterialByteStore();
     const parts: ParsedDocumentPart[] = [];
-    for (const [order, record] of records.entries()) {
-      const fileName = record.originalName ?? record.id;
-      const result = await readMaterialExtractionResult(record, byteStore);
-      parts.push({
-        source: {
-          id: record.id,
-          name: fileName,
-          size: record.bytes,
-          ...(record.mime ? { mimeType: record.mime } : {}),
-          order,
-        },
-        text: result.text,
-        rawTextLength: result.text.length,
-        ...(result.pageCount !== undefined ? { pageCount: result.pageCount } : {}),
-        images: result.images,
-      });
+    // The run gives this step no deadline of its own: the downloads of
+    // linked images below (all materials together) get the extraction's
+    // budget, past which the images not downloaded are left out.
+    const linkedImagesDeadline = new AbortController();
+    const linkedImagesTimer = setTimeout(
+      () => linkedImagesDeadline.abort(new Error('linked image downloads ran out of time')),
+      STEP_DEADLINES_MS.materialAnalysis,
+    );
+    linkedImagesTimer.unref?.();
+    try {
+      for (const [order, record] of records.entries()) {
+        const fileName = record.originalName ?? record.id;
+        const result = await readMaterialExtractionResult(record, byteStore);
+        // A result stored before extraction downloaded an extractor's image
+        // URLs: its images are downloaded now (or left out), never decoded.
+        if (!imagesAreInline(result.images)) {
+          const inlined = await inlineRemoteImages(result.images, {
+            signal: ctx.signal,
+            deadline: linkedImagesDeadline.signal,
+          });
+          if (inlined.skipped > 0) {
+            ctx.log.warn(
+              `Material ${record.id}: ${inlined.skipped} linked image(s) could not be downloaded; left out`,
+            );
+          }
+          result.images = inlined.images;
+        }
+        parts.push({
+          source: {
+            id: record.id,
+            name: fileName,
+            size: record.bytes,
+            ...(record.mime ? { mimeType: record.mime } : {}),
+            order,
+          },
+          text: result.text,
+          rawTextLength: result.text.length,
+          ...(result.pageCount !== undefined ? { pageCount: result.pageCount } : {}),
+          images: result.images,
+        });
+      }
+    } finally {
+      clearTimeout(linkedImagesTimer);
     }
     const bundle = buildDocumentBundle(parts);
     const truncated: MaterialTruncation = bundleTruncation(bundle);
     return {
       ...(Object.keys(truncated).length > 0 ? { truncated } : {}),
       text: bundle.text,
-      images: bundle.images.map(({ src, ...image }) => {
-        // The browser stores every image's bytes or fails the analysis.
-        if (!src.startsWith('data:')) {
-          throw new Error(`Material image ${image.id} has no inline bytes`);
+      // An image whose bytes cannot be read is left out, never failing the step.
+      images: bundle.images.flatMap(({ src, ...image }) => {
+        let decoded;
+        try {
+          if (!src.startsWith('data:')) throw new Error('no inline bytes');
+          decoded = decodeDataUrl(src, MAX_EXTRACT_DOCUMENT_FILE_SIZE_BYTES);
+        } catch (error) {
+          ctx.log.warn(
+            `Material image ${image.id} is not readable; left out`,
+            error instanceof Error ? error.message : error,
+          );
+          return [];
         }
-        const decoded = decodeDataUrl(src, MAX_EXTRACT_DOCUMENT_FILE_SIZE_BYTES);
-        return {
-          ...image,
-          bytes: decoded.bytes,
-          mimeType:
-            decoded.mimeType && decoded.mimeType.startsWith('image/')
-              ? decoded.mimeType
-              : 'image/png',
-        };
+        return [
+          {
+            ...image,
+            bytes: decoded.bytes,
+            mimeType:
+              decoded.mimeType && decoded.mimeType.startsWith('image/')
+                ? decoded.mimeType
+                : 'image/png',
+          },
+        ];
       }),
     };
   },
@@ -420,15 +457,7 @@ export const defaultRunStepServices: RunStepServices = {
     const workspaceId = await backgroundWorkspaceId(ownerId);
     const capabilities = await resolveServerGenerationCapabilities(workspaceId);
     if (!capabilities.webSearch) return null;
-    const config = await resolveWebSearchConnection(
-      workspaceId,
-      {},
-      {
-        refuseDisabled: true,
-        preferServerProvider: true,
-        fallbackProviderId: DEFAULT_WEB_SEARCH_PROVIDER_ID,
-      },
-    );
+    const config = await resolveWebSearchConnection(workspaceId);
     let rewriteModel: ResolvedModel | undefined;
     try {
       rewriteModel = await stageModel(ownerId, 'web-search-query-rewrite');
@@ -615,7 +644,9 @@ export const defaultRunStepServices: RunStepServices = {
       {
         options: {
           prompt: input.request.prompt,
-          ...(input.request.aspectRatio ? { aspectRatio: input.request.aspectRatio } : {}),
+          // The outline's own default (video-instructions.md), stated here so
+          // a provider's default ratio does not apply instead.
+          aspectRatio: input.request.aspectRatio ?? '16:9',
           ...(ctx.signal ? { signal: ctx.signal } : {}),
         },
         connection: input.connection,

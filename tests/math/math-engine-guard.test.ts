@@ -18,7 +18,11 @@ const ALLOWLIST: Record<string, { kind: 'render-calls' | 'reviewed'; reason: str
     reason: 'agent whiteboard tool',
   },
   'lib/edit/slide-edit-elements.ts': { kind: 'render-calls', reason: 'slide latex elements' },
-  'lib/export/latex-to-omml.ts': { kind: 'render-calls', reason: 'PPTX export via Temml' },
+  'lib/export/latex-to-omml.ts': { kind: 'render-calls', reason: 'legacy PPTX export via Temml' },
+  'packages/@openmaic/exporter/src/latex-to-omml.ts': {
+    kind: 'render-calls',
+    reason: 'PPTX export via Temml',
+  },
   'lib/quiz/math-text.ts': {
     kind: 'render-calls',
     reason: 'quiz math (also the standalone player)',
@@ -59,6 +63,12 @@ const ALLOWLIST: Record<string, { kind: 'render-calls' | 'reviewed'; reason: str
       'injects KaTeX auto-render into generated interactive HTML. That page already runs ' +
       'arbitrary model-written scripts in a sandboxed iframe, so a formula there has no more ' +
       'power than the page itself',
+  },
+  'packages/@openmaic/generation/src/interactive-libraries.ts': {
+    kind: 'reviewed',
+    reason:
+      'lists the KaTeX auto-render file among the self-hosted assets that the interactive ' +
+      'post-processor injects; it renders nothing itself',
   },
 };
 

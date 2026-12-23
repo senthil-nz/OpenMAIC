@@ -1,9 +1,12 @@
+import { getVoiceRegistrationAdapter } from '@/lib/audio/voice-registration';
+import { configuredDefaultVoice } from '@/lib/audio/provider-default-voice';
 /**
  * Narration: synthesize one speech line through the tts slot's provider.
  * Moved from POST /api/generate/tts, which keeps resolving the slot (with the
  * request's deprecated provider fields) and mapping provider errors to its
  * responses.
  */
+import { authorizeMediaModel } from '@/lib/server/model-config/media';
 import { generateTTS, type TTSGenerationResult } from '@/lib/audio/tts-providers';
 import { TTS_PROVIDERS, DEFAULT_TTS_VOICES, isQwenCloneVoice } from '@/lib/audio/constants';
 import type { TTSProviderId } from '@/lib/audio/types';
@@ -20,13 +23,12 @@ export interface NarrationInput {
   audioId: string;
   /** The tts slot's connection. */
   connection: MediaConnection;
-  /** The provider the voice was chosen for, when the caller names one. */
-  requestedProviderId?: string;
-  /** The voice to speak with; the provider's default when absent or chosen for another provider. */
+  /** The voice to speak with; the provider's default when absent. */
   requestedVoice?: string;
-  /** The model a deprecated request names; it applies only to a requested provider. */
-  requestedModelId?: string;
+  /** Speech speed; 1 when absent. */
   speed?: number;
+  /** Retry only connection timeouts before sending a resumable narration chunk. */
+  retryConnectTimeout?: boolean;
   /** The voice's provider options (a VoxCPM voice prompt or registered voice, say). */
   providerOptions?: Record<string, unknown>;
   /** Filled in as the provider and voice resolve, for the caller's failure log. */
@@ -52,17 +54,16 @@ export async function synthesizeNarration(
   input: NarrationInput,
   ctx: StepContext,
 ): Promise<NarrationResult> {
-  const { text, audioId, connection, requestedProviderId, requestedVoice } = input;
+  const { text, audioId, connection, requestedVoice } = input;
   const ttsProviderOptions = input.providerOptions;
   const trace = input.trace ?? {};
   const ttsProviderId = connection.providerId;
   trace.providerId = ttsProviderId;
-  // A voice belongs to its provider: the request's voice unless it was
-  // chosen for another provider, in which case the provider's default.
+  // Use the requested voice or the resolved provider's default.
   const ttsVoice =
-    requestedVoice && (!requestedProviderId || requestedProviderId === ttsProviderId)
-      ? requestedVoice
-      : DEFAULT_TTS_VOICES[ttsProviderId as keyof typeof DEFAULT_TTS_VOICES] || requestedVoice;
+    requestedVoice ||
+    configuredDefaultVoice(connection.options, connection.voices) ||
+    DEFAULT_TTS_VOICES[ttsProviderId as keyof typeof DEFAULT_TTS_VOICES];
   trace.voice = ttsVoice;
   if (!ttsVoice) {
     throw new StepRefusal<NarrationRefusal>('voice-missing', 'Missing required field: ttsVoice');
@@ -111,23 +112,21 @@ export async function synthesizeNarration(
   }
 
   // Build TTS config (managed providers may pin the model server-side)
-  const qwenCloneVoice = ttsProviderId === 'qwen-tts' && isQwenCloneVoice(ttsVoice);
+  const qwenCloneVoice =
+    ttsProviderId === 'qwen-tts' && isQwenCloneVoice(ttsVoice, connection.voices);
+  getVoiceRegistrationAdapter(ttsProviderId)?.assertVoiceCompatible?.(ttsVoice, connection.voices);
   const requestedSpeed = input.speed ?? 1.0;
-  // A configured slot's own model; on the deprecated and default paths the
-  // client's (or default) model under the legacy server pins. Qwen
-  // voice-clone voices switch to the clone model either way.
+  // Use the slot's model or its legacy server default. Qwen cloned voices
+  // select the clone model in either case.
   const resolvedModelId =
     connection.origin === 'configuration'
-      ? slotTTSModel(ttsProviderId, connection.modelId, ttsVoice)
-      : resolveTTSModel(
-          ttsProviderId,
-          connection.origin === 'request' ? input.requestedModelId : connection.modelId,
-          ttsVoice,
-        );
+      ? slotTTSModel(ttsProviderId, connection.modelId, ttsVoice, connection.voices)
+      : resolveTTSModel(ttsProviderId, connection.modelId, ttsVoice, connection.voices);
   const config = {
     providerId: ttsProviderId as TTSProviderId,
     modelId: resolvedModelId,
     voice: ttsVoice,
+    ...(connection.voices ? { voices: connection.voices } : {}),
     speed: qwenCloneVoice ? 1 : requestedSpeed,
     apiKey: apiKey ?? '',
     baseUrl,
@@ -137,10 +136,8 @@ export async function synthesizeNarration(
     // The provider's own options (a VoxCPM backend, say) with the voice's.
     // A run cancels the request when it loses its lease or its course.
     signal: ctx.signal,
-    providerOptions: {
-      ...adapterOptions(connection, ttsProviderOptions),
-      ...(qwenCloneVoice ? { qwenVoiceClone: true } : {}),
-    },
+    ...(input.retryConnectTimeout && { retryConnectTimeout: true }),
+    providerOptions: adapterOptions(connection, ttsProviderOptions),
   };
 
   ctx.log.info(
@@ -149,6 +146,7 @@ export async function synthesizeNarration(
   );
 
   // Generate audio
+  authorizeMediaModel(connection, 'tts', config.modelId);
   const { audio, format } = await generateTTS(config, text);
 
   void recordGenerationUsage({

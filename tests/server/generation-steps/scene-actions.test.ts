@@ -1,4 +1,6 @@
+import sharp from 'sharp';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { AICallFn } from '@openmaic/generation';
 
 import { generateSceneActions } from '@/lib/server/generation/steps/scene-actions';
 import type { SceneOutline } from '@/lib/types/generation';
@@ -41,6 +43,7 @@ describe('scene actions step', () => {
   beforeEach(() => {
     vi.resetModules();
     mocks.generateSceneActions.mockReset();
+    mocks.callLLM.mockReset();
     mocks.generateSceneActions.mockResolvedValue([
       { id: 'a1', type: 'speech', text: 'Now the second part.' },
       { id: 'a2', type: 'speech', text: 'Let us look closer.' },
@@ -64,5 +67,71 @@ describe('scene actions step', () => {
     });
     expect(result.scene).toMatchObject({ stageId: 'stage-1', type: 'slide', title: 'Second' });
     expect(result.previousSpeeches).toEqual(['Now the second part.', 'Let us look closer.']);
+  });
+
+  it('drops an action type the model invented and keeps the rest of the scene', async () => {
+    mocks.generateSceneActions.mockResolvedValue([
+      { id: 'a1', type: 'speech', text: 'Now the second part.' },
+      { id: 'a2', type: 'text', text: 'Not an action.' },
+      { id: 'a3', type: 'speech', text: 'Let us look closer.' },
+    ]);
+    const log = testLogger();
+
+    const result = await generateSceneActions({ ...body, model }, { log });
+
+    expect(result.scene.actions?.map((action) => action.id)).toEqual(['a1', 'a3']);
+    expect(result.previousSpeeches).toEqual(['Now the second part.', 'Let us look closer.']);
+    expect(log.warn).toHaveBeenCalledWith(expect.stringContaining('"text"'));
+    expect(mocks.generateSceneActions).toHaveBeenCalledTimes(1);
+  });
+
+  it('falls back to the default actions when every action was invented', async () => {
+    mocks.generateSceneActions
+      .mockResolvedValueOnce([{ id: 'a1', type: 'text', text: 'Not an action.' }])
+      .mockResolvedValueOnce([{ id: 'd1', type: 'speech', text: 'Default narration.' }]);
+
+    const result = await generateSceneActions({ ...body, model }, { log: testLogger() });
+
+    expect(mocks.generateSceneActions).toHaveBeenCalledTimes(2);
+    const [, , fallbackCall, fallbackOptions] = mocks.generateSceneActions.mock.calls[1]!;
+    await expect(fallbackCall('system', 'user')).resolves.toBe('[]');
+    expect(fallbackOptions).toEqual(mocks.generateSceneActions.mock.calls[0]![3]);
+    expect(result.scene.actions?.map((action) => action.id)).toEqual(['d1']);
+  });
+
+  it('includes attachment labels only for images that survive preparation', async () => {
+    const png = await sharp({ create: { width: 32, height: 24, channels: 3, background: 'white' } })
+      .png()
+      .toBuffer();
+    mocks.callLLM.mockResolvedValue({ text: 'Actions ready.' });
+    mocks.generateSceneActions.mockImplementationOnce(
+      async (_outline, _content, aiCall: AICallFn) => {
+        await aiCall('Describe the slide.', 'Explain the diagram.', [
+          { id: 'good', src: `data:image/png;base64,${png.toString('base64')}` },
+          {
+            id: 'bad',
+            src: `data:image/png;base64,${Buffer.from('undecodable').toString('base64')}`,
+          },
+        ]);
+        return [];
+      },
+    );
+    await generateSceneActions(
+      {
+        ...body,
+        model: fakeModel({
+          modelInfo: { id: 'test-model', name: 'Test model', capabilities: { vision: true } },
+        }),
+      },
+      { log: testLogger() },
+    );
+    const content = mocks.callLLM.mock.calls[0]![0].messages[0].content;
+    expect(content.filter((part: { type: string }) => part.type === 'image')).toHaveLength(1);
+    const text = content
+      .filter((part: { type: string }) => part.type === 'text')
+      .map((part: { text: string }) => part.text)
+      .join('\n');
+    expect(text).toContain('good');
+    expect(text).not.toContain('bad');
   });
 });

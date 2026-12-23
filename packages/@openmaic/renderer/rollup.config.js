@@ -4,6 +4,7 @@ import typescript from '@rollup/plugin-typescript';
 import preserveDirectives from 'rollup-plugin-preserve-directives';
 
 const external = [
+  /^@openmaic\/geometry($|\/)/,
   /^@openmaic\/dsl($|\/)/,
   /^react($|\/)/,
   /^react-dom($|\/)/,
@@ -45,6 +46,7 @@ const entries = {
   index: 'src/index.ts',
   'elements/index': 'src/elements/index.ts',
   'types/index': 'src/types/index.ts',
+  'utils/element': 'src/utils/element.ts',
   'snapshot/index': 'src/snapshot/index.ts',
 };
 

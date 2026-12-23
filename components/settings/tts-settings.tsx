@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import { Label } from '@/components/ui/label';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
@@ -16,16 +16,20 @@ import { Volume2, Loader2, CheckCircle2, XCircle, Eye, EyeOff } from 'lucide-rea
 import { cn } from '@/lib/utils';
 import { createLogger } from '@/lib/logger';
 import { useTTSPreview } from '@/lib/audio/use-tts-preview';
+import { useAccountVoices } from '@/lib/audio/use-account-voices';
 import { getVoxCPMProviderOptions } from '@/lib/audio/voxcpm-voices';
 import { VOXCPM_TTS_PROVIDER_ID } from '@/lib/audio/voxcpm';
-import { defaultVoiceFor, slotVoxCPMBackend, ttsSelection } from '@/lib/audio/tts-selection';
+import { defaultVoiceFor, slotVoxCPMBackend } from '@/lib/audio/tts-selection';
+import { useTTSSelectionFor } from '@/lib/audio/use-tts-selection';
 import { modelCapabilities } from '@/lib/model-settings/capabilities';
-import { assignService } from '@/lib/model-settings/services';
+import { assignService, entryConfigured } from '@/lib/model-settings/services';
 import { regionalEndpointTemplate } from '@/lib/config/official-endpoints';
 import { QwenVoiceCloneManager, VoxCPMVoiceManager } from './tts-voice-managers';
+import { AccountVoiceManager } from './account-voice-manager';
 import { TTSSpeedField } from './tts-speed-field';
 import {
   ApiKeyField,
+  CredentialStorageHint,
   EndpointServerOnlyHint,
   RegionalEndpointField,
   ServerConfiguredNotice,
@@ -95,35 +99,12 @@ function DoubaoKeyFields({ onSave }: { onSave: (key: string) => Promise<unknown>
  * a spoken test on the server with the saved configuration, its models, and
  * the voices a user makes for voice-design providers.
  */
-/** Path each built-in TTS service calls under its base URL, for the request URL hint. */
-export function ttsEndpointPath(providerId: string): string {
-  switch (providerId) {
-    case 'openai-tts':
-    case 'glm-tts':
-    case 'lemonade-tts':
-      return '/audio/speech';
-    case 'azure-tts':
-      return '/cognitiveservices/v1';
-    case 'qwen-tts':
-      return '/services/aigc/multimodal-generation/generation';
-    case 'elevenlabs-tts':
-      return '/text-to-speech';
-    case 'doubao-tts':
-      return '/unidirectional';
-    case 'google-tts':
-      return '/interactions';
-    default:
-      return '';
-  }
-}
 
 export function TTSSettings({ view, apply, entry }: ServicePanelProps) {
   const { t, locale } = useI18n();
 
   const ttsSpeed = useSettingsStore((state) => state.ttsSpeed);
   const setTTSSpeed = useSettingsStore((state) => state.setTTSSpeed);
-  const ttsVoice = useSettingsStore((state) => state.ttsVoice);
-  const ttsVoiceProviderId = useSettingsStore((state) => state.ttsVoiceProviderId);
 
   const providerId = entry.registryId;
   const ttsProvider = TTS_PROVIDERS[providerId as BuiltInTTSProviderId];
@@ -135,6 +116,7 @@ export function TTSSettings({ view, apply, entry }: ServicePanelProps) {
     !isBrowser &&
     !!ttsProvider?.requiresApiKey;
   const use = rootUse(view, 'tts', entry.id);
+  const account = useAccountVoices(use.inUse && entryConfigured(entry));
   const manuallySelectableModels = getManuallySelectableTTSModels(
     providerId as BuiltInTTSProviderId,
   );
@@ -142,18 +124,13 @@ export function TTSSettings({ view, apply, entry }: ServicePanelProps) {
   // The voice the test speaks with: the user's while this service is the
   // workspace's narration, else the service's own default.
   const capabilities = useMemo(() => modelCapabilities(view), [view]);
-  const selection = useMemo(
-    () =>
-      ttsSelection(capabilities, {
-        voice: ttsVoice,
-        providerId: ttsVoiceProviderId,
-        speed: ttsSpeed,
-      }),
-    [capabilities, ttsVoice, ttsVoiceProviderId, ttsSpeed],
-  );
+  const selection = useTTSSelectionFor(capabilities, account.voices);
   const effectiveVoice =
-    use.inUse && selection ? selection.voice : defaultVoiceFor(providerId, use.modelId);
-  const cloneSpeedDisabled = providerId === 'qwen-tts' && isQwenCloneVoice(effectiveVoice);
+    use.inUse && selection
+      ? selection.voice
+      : defaultVoiceFor(providerId, use.modelId, entry.provider?.options, entry.provider?.voices);
+  const cloneSpeedDisabled =
+    providerId === 'qwen-tts' && isQwenCloneVoice(effectiveVoice, entry.provider?.voices);
   const configured = entry.state === 'deployment' || entry.state === 'workspace' || isBrowser;
   // A service that needs no key (the browser's own speech) can be made the
   // workspace's narration here: it is added first when it is not saved yet.
@@ -171,36 +148,58 @@ export function TTSSettings({ view, apply, entry }: ServicePanelProps) {
   const [testText, setTestText] = useState(t('settings.ttsTestTextDefault'));
   const [testStatus, setTestStatus] = useState<'idle' | 'testing' | 'success' | 'error'>('idle');
   const [testMessage, setTestMessage] = useState('');
-  const { previewing: testingTTS, startPreview, stopPreview } = useTTSPreview();
+  const { previewing: testingTTS, previewingVoiceId, startPreview, stopPreview } = useTTSPreview();
+  const previewRequest = useRef(0);
 
   // Keep the sample text in sync with locale changes.
   useEffect(() => {
     setTestText(t('settings.ttsTestTextDefault'));
   }, [t]);
 
-  // Stop a preview when the panel goes away.
-  useEffect(() => stopPreview, [stopPreview]);
+  useEffect(() => {
+    setTestMessage('');
+    const cancel = () => {
+      previewRequest.current += 1;
+      stopPreview();
+    };
+    const onOwnerChange = () => {
+      cancel();
+      setTestMessage('');
+    };
+    window.addEventListener('auth-change', onOwnerChange);
+    return () => {
+      window.removeEventListener('auth-change', onOwnerChange);
+      cancel();
+    };
+  }, [entry.id, view.revision, stopPreview]);
 
   const save = (apiKey: string) => saveServiceProvider(view, apply, entry, { apiKey }, t);
   // Azure Speech takes its official endpoint for the region the key belongs to.
   const regionalEndpoint = regionalEndpointTemplate('tts', providerId);
 
-  const handleTestTTS = async () => {
+  const handleTestTTS = async (voice = effectiveVoice) => {
+    const request = ++previewRequest.current;
+    if (previewingVoiceId === voice) {
+      stopPreview();
+      setTestMessage('');
+      return;
+    }
     if (!testText.trim()) return;
     setTestStatus('testing');
     setTestMessage('');
     try {
       const providerOptions = isVoxCPM
-        ? await getVoxCPMProviderOptions(effectiveVoice, {
+        ? await getVoxCPMProviderOptions(voice, {
             role: 'teacher',
             locale,
             backend: slotVoxCPMBackend(capabilities.tts),
           })
         : undefined;
+      if (request !== previewRequest.current) return;
       await startPreview({
         text: testText,
         providerId,
-        voice: effectiveVoice,
+        voice,
         speed: ttsSpeed,
         providerOptions,
         // The service as the server saved it, not necessarily the one in use.
@@ -208,9 +207,19 @@ export function TTSSettings({ view, apply, entry }: ServicePanelProps) {
           ? {}
           : { previewProvider: entry.id, ...(use.modelId ? { previewModel: use.modelId } : {}) }),
       });
+      // First synthesis can activate a clone even if the user stopped playback.
+      if (
+        ttsProvider?.supportsAccountVoices &&
+        entry.state === 'workspace' &&
+        !entry.provider?.voices?.length &&
+        !account.voices.some((listed) => listed.id === voice)
+      )
+        void account.refresh();
+      if (request !== previewRequest.current) return;
       setTestStatus('success');
       setTestMessage(t('settings.ttsTestSuccess'));
     } catch (error) {
+      if (request !== previewRequest.current) return;
       log.error('TTS test failed:', error);
       setTestStatus('error');
       setTestMessage(
@@ -267,7 +276,7 @@ export function TTSSettings({ view, apply, entry }: ServicePanelProps) {
                   {ttsProvider?.defaultBaseUrl && (
                     <p className="text-xs text-muted-foreground break-all">
                       {t('settings.requestUrl')}: {ttsProvider.defaultBaseUrl}
-                      {ttsEndpointPath(providerId)}
+                      {ttsProvider.endpointPath ?? ''}
                     </p>
                   )}
                   <EndpointServerOnlyHint />
@@ -275,6 +284,7 @@ export function TTSSettings({ view, apply, entry }: ServicePanelProps) {
               )}
             </div>
           </div>
+          {isDoubao && <CredentialStorageHint />}
           {isDoubao && entry.provider?.key?.set && (
             <p className="text-xs text-muted-foreground">
               {t('settings.serverConfig.keyStored', { mask: entry.provider.key.mask ?? '' })}
@@ -379,7 +389,26 @@ export function TTSSettings({ view, apply, entry }: ServicePanelProps) {
 
       {/* The voices a user makes: for the workspace's narration service. */}
       {isVoxCPM && use.inUse && <VoxCPMVoiceManager />}
-      {providerId === 'qwen-tts' && use.inUse && <QwenVoiceCloneManager />}
+      {providerId === 'qwen-tts' && use.inUse && (
+        <QwenVoiceCloneManager cloneTarget={entry.provider?.cloneTarget} />
+      )}
+      {(providerId === 'minimax-tts' || providerId === 'elevenlabs-tts') &&
+        use.inUse &&
+        entryConfigured(entry) && (
+          <AccountVoiceManager
+            providerId={providerId}
+            key={JSON.stringify([entry.id, view.revision])}
+            serviceId={entry.id}
+            settingsRevision={view.revision ?? 0}
+            account={account}
+            personalKey={entry.state === 'workspace'}
+            selectedVoice={effectiveVoice}
+            configuredVoices={entry.provider?.voices}
+            onPreview={handleTestTTS}
+            previewingVoiceId={previewingVoiceId}
+            canPreview={!!testText.trim()}
+          />
+        )}
     </div>
   );
 }

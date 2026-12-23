@@ -235,6 +235,7 @@ const BLANK: WorkbenchFold = {
   pages: {},
   chat: [],
   libraryRevision: 0,
+  materialLibraryRevision: 0,
   stageLinkStageIds: [],
   touchedStageIds: [],
   runCourseStageIds: [],
@@ -248,4 +249,5 @@ const BLANK: WorkbenchFold = {
   waitingKey: null,
   waitingArmed: false,
   stageId: null,
+  contextBlocked: false,
 };

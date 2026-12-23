@@ -9,7 +9,11 @@ import { nanoid } from 'nanoid';
 import { callLLM } from '@/lib/ai/llm';
 import { AGENT_COLOR_PALETTE } from '@/lib/constants/agent-defaults';
 import { normalizeVoiceDesign } from '@/lib/audio/voice-design';
-import { isQwenCloneVoice, resolveTTSModelForVoice } from '@/lib/audio/constants';
+import {
+  isKnownTTSProviderId,
+  isProviderCloneVoice,
+  resolveTTSModelForVoice,
+} from '@/lib/audio/constants';
 
 import { StepRefusal, type StepContext, type StepLanguageModel } from './context';
 
@@ -25,12 +29,16 @@ export interface AgentProfilesInput {
     voiceId: string;
     voiceName: string;
     voiceLanguage?: string;
+    /** Catalog gender, when the provider lists one. */
+    gender?: 'male' | 'female' | 'neutral';
   }>;
   /** The user's globally selected TTS voice; the teacher/narrator must use it. */
   narratorVoice?: {
     providerId: string;
     voiceId: string;
     modelId?: string;
+    /** The run's personal TTS connection permits an unlisted narrator pick. */
+    allowAccountVoice?: boolean;
   };
   /** The agent-profiles stage's model. */
   model: StepLanguageModel;
@@ -88,10 +96,8 @@ function findAdvertisedVoice(
 
 /**
  * Resolve the narrator (teacher) voice from the user's explicit global choice.
- * It is honored only when the provider/voice is present in the advertised list
- * (which contains only enabled providers) or when it is a self-contained Qwen
- * clone. The binding always carries the advertised entry's model resolution so
- * provider/model/voice stay bound together (model follows voice).
+ * Prefer the advertised model binding. A registered clone or a personal
+ * account pick can also be pinned without offering it to the other agents.
  */
 function resolveNarratorVoice(
   narratorVoice: NonNullable<AgentProfilesInput['narratorVoice']>,
@@ -111,10 +117,11 @@ function resolveNarratorVoice(
     };
   }
 
-  // Qwen clone IDs are account-scoped and self-contained: local profile storage
-  // is not authoritative, so honor them even when not advertised and let the
-  // model follow the voice.
-  if (narratorVoice.providerId === 'qwen-tts' && isQwenCloneVoice(narratorVoice.voiceId)) {
+  if (
+    isKnownTTSProviderId(narratorVoice.providerId) &&
+    (narratorVoice.allowAccountVoice ||
+      isProviderCloneVoice(narratorVoice.providerId, narratorVoice.voiceId))
+  ) {
     return {
       providerId: narratorVoice.providerId,
       modelId: resolveTTSModelForVoice(
@@ -170,6 +177,20 @@ export async function generateAgentProfiles(
   const systemPrompt = `You are an expert instructional designer. Generate agent profiles for a multi-agent classroom simulation. Decide the appropriate number of agents (typically 3-5) based on the course content and complexity. Return ONLY valid JSON, no markdown or explanation.`;
 
   // Build voice list for prompt (if available)
+  const binaryGenderListed = availableVoices?.some(
+    (voice) => voice.gender === 'male' || voice.gender === 'female',
+  );
+  // Neutral-only catalogues (google-tts, VoxCPM voxcpm:auto) have nothing to
+  // match. Asking the model to align identity, name, and persona would collapse
+  // them onto "neutral".
+  const genderMatchRules = binaryGenderListed
+    ? `  - The voice's gender must match the agent's voiceDesign.gender
+  - The voice's gender must match the agent's voiceDesign.identity
+  - Keep the agent's name and persona consistent with that gender
+  - Only a voice labeled male or female takes part in that match. A neutral voice, or a voice with no gender, is not mismatched and must not change the agent's name, persona, or identity
+`
+    : '';
+
   const voiceListStr =
     availableVoices && availableVoices.length > 0
       ? JSON.stringify(
@@ -177,6 +198,7 @@ export async function generateAgentProfiles(
             id: advertisedVoiceToken(v),
             name: v.voiceName,
             language: v.voiceLanguage || 'unknown',
+            ...(v.gender ? { gender: v.gender } : {}),
           })),
         )
       : '';
@@ -187,12 +209,12 @@ export async function generateAgentProfiles(
   - Every OTHER agent must still be assigned a voice from this list: ${voiceListStr}
   - Prefer a voice whose language matches the course language directive
   - Pick a voice that suits each agent's personality and role (e.g. lively voice for energetic student)
-  - Try to use different voices for each non-teacher agent
+${genderMatchRules}  - Try to use different voices for each non-teacher agent
   - Never assign the fixed teacher narrator voice to any other agent`
       : `- Each agent should be assigned a voice that matches their persona from this list: ${voiceListStr}
   - Prefer a voice whose language matches the course language directive
   - Pick a voice that suits the agent's personality and role (e.g. authoritative voice for teacher, lively voice for energetic student)
-  - Try to use different voices for each agent`
+${genderMatchRules}  - Try to use different voices for each agent`
     : '';
 
   // The schema example must always be an ADVERTISED token (findAdvertisedVoice
@@ -222,10 +244,11 @@ Requirements:
   - Use the "path" value as the avatar field in the output
 - Each agent must be assigned one color from this list: ${JSON.stringify(AGENT_COLOR_PALETTE)}
   - Each agent must have a different color
-- Each agent needs a "voiceDesign" object describing their VOCAL identity (not personality), written following the language directive and consistent with the persona, as three short comma-free phrases:
-  - "identity": gender + age + role (e.g. "middle-aged male teacher")
-  - "texture": pitch + vocal quality (e.g. "warm low-pitched slightly husky")
-  - "delivery": emotion + pace (e.g. "calm measured encouraging")
+- Each agent needs a "voiceDesign" object describing their VOCAL identity (not personality), written following the language directive and consistent with the persona, as short comma-free phrases:
+  - "identity": gender + age + role as one short comma-free phrase in the course language (e.g. "middle-aged male teacher" when the course language is English)
+  - "gender": "male" or "female" only. These two English words, never a translation, naming the same gender as identity. voiceDesign.gender is language-independent
+  - "texture": pitch + vocal quality as one short comma-free phrase in the course language (e.g. "warm low-pitched slightly husky" when the course language is English)
+  - "delivery": emotion + pace as one short comma-free phrase in the course language (e.g. "calm measured encouraging" when the course language is English)
 ${voicePrompt}
 
 Return a JSON object with this exact structure:
@@ -235,7 +258,7 @@ Return a JSON object with this exact structure:
       "name": "string",
       "role": "teacher" | "assistant" | "student",
       "persona": "string (2-3 sentences)",
-      "voiceDesign": { "identity": "string", "texture": "string", "delivery": "string" },
+      "voiceDesign": { "identity": "string", "gender": "male" | "female", "texture": "string", "delivery": "string" },
       "avatar": "string (from available list)",
       "color": "string (hex color from palette)",
       "priority": number (10 for teacher, 7 for assistant, 4-6 for student)${voiceJsonField}

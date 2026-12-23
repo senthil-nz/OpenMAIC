@@ -6,6 +6,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 // register() is exercised for its model configuration check only.
 // register() starts the background workers. Real ones keep polling the
 // database after the file's tests end and log into a closing worker.
+vi.mock('@/lib/server/pbl-v3/lifecycle-schedule', () => ({
+  startLearningLifecycle: vi.fn(),
+}));
+vi.mock('@/lib/server/pbl-v3/execution-watchdog', () => ({
+  startTeachingExecutionWatchdog: vi.fn(),
+}));
+vi.mock('@/lib/server/sandbox/checkpoint-collector', () => ({
+  startCheckpointCollector: vi.fn(),
+}));
 vi.mock('@/lib/server/generation/run/runner', () => ({
   startGenerationRunner: () => ({ workerId: 'test', wake: () => {}, stop: async () => {} }),
 }));
@@ -19,10 +28,16 @@ vi.mock('@/lib/server/instance-secret-check', () => ({ warnAboutInstanceSecret: 
 vi.mock('@/lib/persistence/asset-quota', () => ({ resolveAssetQuotaBytes: vi.fn() }));
 vi.mock('@/lib/persistence/asset-pending-ttl', () => ({ resolveAssetPendingTtlMs: vi.fn() }));
 const startAssetCollectorSchedule = vi.hoisted(() => vi.fn());
-vi.mock('@/lib/persistence/schema-boot-check', () => ({ startSchemaBootCheck: vi.fn() }));
+vi.mock('@/lib/persistence/schema-boot-check', () => ({
+  startSchemaBootCheck: vi.fn(),
+  startRuntimeSchemaMonitor: vi.fn(),
+}));
 vi.mock('@/lib/persistence/asset-collector-schedule', () => ({ startAssetCollectorSchedule }));
-vi.mock('@/lib/server/config-validation', () => ({ validateServerConfig: vi.fn() }));
-vi.mock('@/lib/config/feature-flags', () => ({ isAgentRuntimeConfigured: () => false }));
+vi.mock('@/lib/config/feature-flags', () => ({
+  isAgentRuntimeConfigured: () => false,
+  isAgentRuntimeEnabled: () => false,
+  isServerPersistenceConfigured: () => false,
+}));
 
 let exit: ReturnType<typeof vi.spyOn>;
 let stderr: string[];
@@ -46,6 +61,7 @@ beforeEach(async () => {
   vi.spyOn(console, 'warn').mockImplementation(() => {});
   vi.spyOn(process, 'once').mockReturnValue(process);
   vi.stubEnv('NEXT_RUNTIME', 'nodejs');
+  vi.stubEnv('ANTHROPIC_BASE_URL', '');
   vi.stubEnv('ACCESS_CODE', 'demo-code-that-is-long-enough');
   vi.stubEnv('DATABASE_URL', 'postgres://boot/openmaic');
 });
@@ -88,17 +104,45 @@ describe('model configuration at boot', () => {
     expect(startAssetCollectorSchedule).toHaveBeenCalledOnce();
   });
 
-  it('refuses to start with MODEL_ROUTES and no configuration file', async () => {
+  it('reports MODEL_ROUTES at error level and completes startup without a config file', async () => {
     vi.stubEnv('OPENMAIC_CONFIG', '');
     vi.spyOn(process, 'cwd').mockReturnValue(dir);
     vi.stubEnv('MODEL_ROUTES', '{"scene-content":"openai:gpt-5.6"}');
     const { register } = await import('@/instrumentation');
 
-    await expect(register()).rejects.toThrow(/MODEL_ROUTES does not carry over/);
+    vi.stubEnv('LOG_LEVEL', 'error');
+    const logError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await expect(register()).resolves.toBeUndefined();
 
-    expect(exit).toHaveBeenCalledWith(1);
-    expect(stderr[0]).toContain('write the per-stage models as slots in openmaic.yml');
-    expect(startAssetCollectorSchedule).not.toHaveBeenCalled();
+    expect(exit).not.toHaveBeenCalled();
+    expect(logError.mock.calls.flat().join(' ')).toContain(
+      'Deprecated provider settings detected: MODEL_ROUTES',
+    );
+    expect(startAssetCollectorSchedule).toHaveBeenCalledOnce();
+  });
+
+  it('reports an un-migrated server-providers.yml force-off entry at error level and completes startup', async () => {
+    vi.stubEnv('OPENMAIC_CONFIG', '');
+    vi.stubEnv('TTS_AZURE_ENABLED', '');
+    vi.spyOn(process, 'cwd').mockReturnValue(dir);
+    // The retired file is looked up in the working directory, not via OPENMAIC_CONFIG.
+    fs.writeFileSync(
+      path.join(dir, 'server-providers.yml'),
+      'tts:\n  azure-tts: { enabled: false }\n',
+    );
+    const { register } = await import('@/instrumentation');
+
+    vi.stubEnv('LOG_LEVEL', 'error');
+    const logError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await expect(register()).resolves.toBeUndefined();
+
+    expect(exit).not.toHaveBeenCalled();
+    const logged = logError.mock.calls.flat().join(' ');
+    expect(logged).toContain(
+      'Deprecated provider settings detected: server-providers.yml tts.azure-tts.enabled: false.',
+    );
+    expect(logged).toContain('Set TTS_AZURE_ENABLED=false instead');
+    expect(startAssetCollectorSchedule).toHaveBeenCalledOnce();
   });
 
   it('boots with MODEL_ROUTES left over next to a configuration file', async () => {

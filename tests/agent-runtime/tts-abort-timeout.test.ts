@@ -1,3 +1,4 @@
+import { setDeploymentConfigForTests } from '@/lib/server/model-config/runtime';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { TTSRequestTimeoutError } from '@/lib/audio/tts-providers';
@@ -25,7 +26,8 @@ vi.mock('@/lib/server/provider-config', async (importOriginal) => ({
   resolveTTSModel: () => '',
 }));
 // The tts slot resolves to a managed OpenAI TTS provider at a gateway.
-vi.mock('@/lib/server/model-config/media', () => ({
+vi.mock('@/lib/server/model-config/media', async (original) => ({
+  ...(await original<typeof import('@/lib/server/model-config/media')>()),
   serverMediaConnection: async () => mocks.providers(),
 }));
 
@@ -79,6 +81,18 @@ function courseDoc(): CourseDocument {
 
 describe('TTS abort propagation and per-request timeout', () => {
   beforeEach(() => {
+    setDeploymentConfigForTests({
+      layer: {
+        source: 'deployment',
+        config: {
+          providers: {
+            'openai-tts': { preset: 'openai-tts', apiKey: 'sk-test', models: ['gpt-4o-mini-tts'] },
+          },
+        },
+      },
+      legacy: false,
+      notices: [],
+    });
     mocks.providers.mockReset();
     mocks.persist.mockReset();
     mocks.fetch.mockReset();
@@ -108,11 +122,12 @@ describe('TTS abort propagation and per-request timeout', () => {
         force: false,
       }).catch((err: unknown) => err);
 
-      // The hung provider fails the tool call with a clear retryable error
-      // instead of wedging the session.
+      // The hung provider fails the tool call with a clear timeout error
+      // advising against blind retries instead of wedging the session.
       expect(error).toBeInstanceOf(TTSRequestTimeoutError);
       expect(String(error)).toContain('timed out');
-      expect(String(error)).toContain('Retry the tool call');
+      expect(String(error)).not.toContain('Retry the tool call');
+      expect(String(error)).toContain('TTS_REQUEST_TIMEOUT_MS');
       expect(mocks.persist).not.toHaveBeenCalled();
       // The underlying request was aborted by the timeout bound.
       expect(captured).toHaveLength(1);

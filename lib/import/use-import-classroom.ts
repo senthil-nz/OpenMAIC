@@ -21,6 +21,7 @@ import { isGeneratedMediaPlaceholder } from '@/lib/media/media-ref';
 import { putAsset } from '@/lib/media/asset-pool';
 import { isStorageFullFailure } from '@/lib/media/media-failure';
 import type JSZip from 'jszip';
+import { installClassroomProjects } from '@/lib/pbl/v3/package-client';
 import type { AssetMeta, Slide } from '@openmaic/dsl';
 import type { Stage } from '@/lib/types/stage';
 
@@ -346,6 +347,23 @@ export async function materializeImportedMedia(
   return mappings;
 }
 
+/**
+ * The `order` each manifest scene is imported with, by manifest index. A package
+ * may number its scenes from 0, but a course numbers its pages from 1:
+ * `/scenes/<n>`, the generator and every page tool match `order` against that
+ * page number. Scenes keep the package's relative order.
+ */
+export function importedSceneOrders(scenes: readonly ManifestScene[]): number[] {
+  const ranked = scenes
+    .map((scene, index) => ({ index, order: scene.order ?? index }))
+    .sort((a, b) => a.order - b.order || a.index - b.index);
+  const orders = new Array<number>(scenes.length);
+  ranked.forEach(({ index }, position) => {
+    orders[index] = position + 1;
+  });
+  return orders;
+}
+
 /** Classification used for imported generated media after export normalization. */
 export function importedMediaKind(mimeType: string): 'image' | 'video' {
   return mimeType.startsWith('video/') ? 'video' : 'image';
@@ -419,6 +437,8 @@ export function useImportClassroom(onSuccess?: (importedStageId: string) => void
           return;
         }
 
+        await installClassroomProjects(zip, manifest);
+
         // 3. Generate new IDs
         const newStageId = nanoid();
         importedStageId = newStageId;
@@ -460,6 +480,7 @@ export function useImportClassroom(onSuccess?: (importedStageId: string) => void
         // 5. Write course data
         setPhase('writingCourse');
         toast.loading(t('import.writingCourse'), { id: toastId });
+        const sceneOrders = importedSceneOrders(manifest.scenes);
 
         // Rebuild the roster as stage-embedded configs: the stage document is
         // the single source of truth for generated agents (voice included), so
@@ -523,7 +544,7 @@ export function useImportClassroom(onSuccess?: (importedStageId: string) => void
               id: newSceneId,
               stageId: newStageId,
               title: mScene.title,
-              order: mScene.order ?? index,
+              order: sceneOrders[index]!,
               content,
               actions,
               whiteboards: mScene.whiteboards?.map((slide) =>
@@ -543,7 +564,18 @@ export function useImportClassroom(onSuccess?: (importedStageId: string) => void
         // replaces.
         await mutateDocument(
           newStageId,
-          async (_existing, store) => store.saveDocument(document),
+          async (_existing, store) => {
+            try {
+              await store.saveDocument(document);
+            } catch (saveError) {
+              try {
+                if (await store.loadDocument(newStageId)) return;
+              } catch (verificationError) {
+                log.error('Failed to verify rejected document write:', verificationError);
+              }
+              throw saveError;
+            }
+          },
           {},
           { mode: 'replace' },
         );
@@ -560,9 +592,9 @@ export function useImportClassroom(onSuccess?: (importedStageId: string) => void
             : t('import.error.invalidZip');
         toast.error(message, { id: toastId });
       } finally {
-        // Local rows cannot join the document transaction. Server allocations
-        // are left to the pending-asset collector: the browser cannot safely
-        // delete them after a document write with an ambiguous outcome.
+        // A rejected response does not prove the atomic document write failed.
+        // Never delete by stage id here. Local rows are disposable caches, and
+        // the pending collector reclaims unreferenced server assets.
         const cleanup = async (label: string, operation: () => Promise<unknown>) => {
           try {
             await operation();
@@ -572,11 +604,6 @@ export function useImportClassroom(onSuccess?: (importedStageId: string) => void
         };
         if (!importCommitted && importedStageId) {
           const stageId = importedStageId;
-          await cleanup('document', async () => {
-            await mutateDocument(stageId, async (_document, store) =>
-              store.deleteDocument(stageId),
-            );
-          });
           await cleanup('generated media', () =>
             db.mediaFiles.where('stageId').equals(stageId).delete(),
           );

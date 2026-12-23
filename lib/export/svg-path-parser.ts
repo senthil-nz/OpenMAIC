@@ -1,3 +1,4 @@
+import { validateSvgPath, RENDER_PATH_LIMITS } from '@openmaic/geometry';
 import { SVGPathData } from 'svg-pathdata';
 import arcToBezier from 'svg-arc-to-cubic-bezier';
 import { createLogger } from '@/lib/logger';
@@ -22,7 +23,9 @@ const typeMap = {
  * @param d SVG path d属性
  */
 export const parseSvgPath = (d: string) => {
-  const pathData = new SVGPathData(d);
+  const validation = validateSvgPath(d, RENDER_PATH_LIMITS);
+  if (!validation.ok) throw new Error(`${validation.error.field}: ${validation.error.message}`);
+  const pathData = new SVGPathData(validation.commands);
 
   const ret = pathData.commands.map((item) => {
     return { ...item, type: typeMap[item.type] };
@@ -44,15 +47,28 @@ export type SvgPath = ReturnType<typeof parseSvgPath>;
 export const toPoints = (d: string) => {
   let pathData: SVGPathData;
   try {
-    pathData = new SVGPathData(d);
+    const validation = validateSvgPath(d, RENDER_PATH_LIMITS);
+    if (!validation.ok) {
+      log.warn('Invalid SVG path:', validation.error);
+      return [];
+    }
+    pathData = new SVGPathData(validation.commands).toAbs().normalizeHVZ(false).normalizeST();
   } catch (err) {
-    log.warn(`Failed to parse SVG path "${d}":`, err);
+    log.warn('Failed to parse SVG path:', err);
     return [];
   }
 
   const points = [];
+  let subpathStart: { x: number; y: number } | undefined;
   for (const item of pathData.commands) {
     const type = typeMap[item.type];
+
+    if (item.type === 2) {
+      subpathStart = { x: item.x, y: item.y };
+    } else if (item.type !== 1 && points.at(-1)?.close && subpathStart) {
+      // Drawing after Z starts a new subpath at the previous moveto.
+      points.push({ ...subpathStart, relative: false, type: 'M' });
+    }
 
     if (item.type === 2 || item.type === 16) {
       points.push({
@@ -89,14 +105,14 @@ export const toPoints = (d: string) => {
         type,
       });
     } else if (item.type === 512) {
-      const lastPoint = points[points.length - 1];
+      const lastPoint: { type: string; x?: number; y?: number } | undefined = points.at(-1);
       // An arc may appear before any anchor point (e.g. a path that starts with
       // "A", or one whose leading commands push no point). Without `lastPoint`
       // there is nothing to arc from, so skip it instead of throwing — this keeps
       // the documented "malformed path returns []" contract.
       if (!lastPoint || !['M', 'L', 'Q', 'C'].includes(lastPoint.type)) continue;
 
-      const cubicBezierPoints = arcToBezier({
+      const cubicBezierPoints: ReturnType<typeof arcToBezier> = arcToBezier({
         px: lastPoint.x as number,
         py: lastPoint.y as number,
         cx: item.x,
@@ -137,7 +153,9 @@ export const getSvgPathRange = (path: string) => {
     // commands, H/V/Z (which have no x/y), and arc bulge. The previous hand-rolled
     // version defaulted missing coordinates to 0 — injecting a spurious (0,0) for
     // Z, treating relative deltas as absolute, and ignoring arc extent.
-    const { minX, minY, maxX, maxY } = new SVGPathData(path).getBounds();
+    const validation = validateSvgPath(path, RENDER_PATH_LIMITS);
+    if (!validation.ok) return { ...ZERO_RANGE };
+    const { minX, minY, maxX, maxY } = new SVGPathData(validation.commands).getBounds();
     if ([minX, minY, maxX, maxY].some((v) => v == null || !Number.isFinite(v))) {
       return { ...ZERO_RANGE };
     }

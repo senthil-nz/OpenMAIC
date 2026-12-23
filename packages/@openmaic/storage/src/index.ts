@@ -47,6 +47,8 @@ export {
   ASSET_DESCRIPTOR_MEDIA_TYPE,
   AssetNotFoundError,
   AssetQuotaExceededError,
+  AssetImmutableError,
+  AssetRootedError,
   DEFAULT_RENDERABLE_TYPES,
   EXCLUDED_RENDERABLE_TYPES,
   type AssetBytes,
@@ -61,9 +63,11 @@ export {
   ASSET_PG_MIGRATIONS,
   ASSET_PG_SCHEMA,
   DEFAULT_ASSET_PENDING_TTL_MS,
+  DEFAULT_ASSET_STAGE_TTL_MS,
   PgAssetStore,
   ensureAssetSchema,
   type PgAssetStoreOptions,
+  type StagedAssetBytes,
 } from './asset/pg.js';
 // `./asset/references.js` is deliberately NOT re-exported. Its functions are
 // transaction-scoped maintenance primitives that replace and delete reference
@@ -119,6 +123,7 @@ export {
   type HttpDocumentHeadersContext,
   type HttpDocumentHeadersHook,
   type HttpDocumentStoreOptions,
+  type HttpDocumentWriteOptions,
 } from './document/http.js';
 export {
   SCHEMA_MIGRATION_LOCK_KEY,
@@ -190,12 +195,15 @@ export {
   type AgentSessionMessageEntry,
   type AgentSessionMeta,
   type AgentSessionStatus,
+  type AgentSessionSkillStore,
   type AgentSessionStore,
   type AgentSessionTitleStore,
   type AgentSessionTransaction,
   type AgentSessionUrlSource,
   type AgentSessionUrlStore,
   type AgentSessionUserMessage,
+  type AgentSessionQuestionAnswer,
+  type AgentSessionQuestionAnswerSource,
   type ClaimedAgentSession,
   type ClaimAgentSessionOptions,
   type CreateAgentSessionInput,
@@ -208,6 +216,8 @@ export {
   type PersistedOwnerSessionEvent,
   type PostAgentUserMessageOptions,
   type PostAgentUserMessageResult,
+  type AgentClusterCapacity,
+  type RunnerWorkerHeartbeat,
 } from './agent-session/types.js';
 
 // Re-export the DSL-owned asset contract for convenience, so consumers can get

@@ -25,7 +25,7 @@
  *   - the batch scene fetch chunks ids below the server's per-request cap, so
  *     a real course of a few hundred scenes never trips the endpoint's 400.
  */
-import type { Scene } from '@/lib/types/stage';
+import type { GeneratedAgentConfig, Scene } from '@/lib/types/stage';
 
 export interface StageManifestScene {
   id: string;
@@ -94,9 +94,10 @@ export type ManifestFetchResult =
   | { status: 'transient' };
 
 /**
- * Fetch the freshness manifest. Never throws: network errors and bad answers
- * come back as `{status:'transient'}` so the caller can tell them apart from
- * a structural `{status:'missing'}` (404 — no server state to protect).
+ * Fetch the freshness manifest. Never throws: network errors (a read hung
+ * past the timeout included — see `fetchWithTimeout`) and bad answers come
+ * back as `{status:'transient'}` so the caller can tell them apart from a
+ * structural `{status:'missing'}` (404 — no server state to protect).
  *
  * Upstream adaptation: the reference short-circuited on `!isLiveMode` (a
  * live-demo-only flag, dropped per the porting rules); the upstream host has
@@ -106,13 +107,18 @@ export type ManifestFetchResult =
  */
 export async function fetchStageManifest(stageId: string): Promise<ManifestFetchResult> {
   try {
-    const response = await fetch(`/api/stages/${encodeURIComponent(stageId)}/manifest`, {
-      credentials: 'include',
-    });
-    if (response.status === 404) return { status: 'missing' };
-    if (!response.ok) return { status: 'transient' };
-    const body = (await response.json()) as StageManifest;
-    return Array.isArray(body.scenes) ? { status: 'ok', manifest: body } : { status: 'transient' };
+    return await fetchWithTimeout(
+      `/api/stages/${encodeURIComponent(stageId)}/manifest`,
+      { credentials: 'include' },
+      async (response) => {
+        if (response.status === 404) return { status: 'missing' };
+        if (!response.ok) return { status: 'transient' };
+        const body = (await response.json()) as StageManifest;
+        return Array.isArray(body.scenes)
+          ? { status: 'ok', manifest: body }
+          : { status: 'transient' };
+      },
+    );
   } catch {
     return { status: 'transient' };
   }
@@ -125,6 +131,53 @@ export async function fetchStageManifest(stageId: string): Promise<ManifestFetch
  * D3-F1); the server cap itself stays as the anti-abuse bound.
  */
 const SCENE_BATCH_CHUNK_IDS = 200;
+
+/**
+ * Upper bound for one freshness read (manifest, batch scenes, roster).
+ *
+ * These reads share the page's origin with the app's held SSE streams (the
+ * chat session, the owner events, this very freshness stream) and, on an
+ * HTTP/1.1 origin such as the dev server, its HMR socket. Browsers allow six
+ * connections per HTTP/1.1 origin; when never-ending streams hold all of
+ * them, a queued fetch hangs FOREVER — Chromium has no fetch timeout, so one
+ * such read would hold a sync pass open indefinitely: the pass's in-flight
+ * gate swallows every later trigger (freshness frames, tab focus, save
+ * settlements) and the fallback clock is never re-armed, both because the
+ * pass's `finally` never runs. The course's canvas would then never converge
+ * until a reload.
+ *
+ * So every read is aborted into the pass's EXISTING failure paths — manifest
+ * `transient` (throw → retry budget), batch scenes `[]` (the pass-abort
+ * guard) or roster `null` (retry on the next pass) — none of which advances
+ * a baseline. The pass ends, the gate reopens, the clocks keep ticking, and
+ * the next pass re-issues the read on a fresh connection. 15 s is far above
+ * any real transfer for these tiny JSON reads and far below "stuck".
+ *
+ * The deadline covers the WHOLE read, not just the headers: `fetch()` already
+ * resolves when the response head arrives, so a transfer whose JSON body then
+ * stalls would outlive a deadline cleared at header time and wedge the pass
+ * all the same. Callers therefore hand in the body read, and the timer stays
+ * armed until it settles.
+ */
+const STAGE_SYNC_READ_TIMEOUT_MS = 15_000;
+
+/**
+ * `fetch` + response body read, aborted after {@link STAGE_SYNC_READ_TIMEOUT_MS}
+ * so a queued-forever request (or a stalled body) cannot wedge a pass.
+ */
+async function fetchWithTimeout<T>(
+  url: string,
+  init: RequestInit,
+  read: (response: Response) => Promise<T>,
+): Promise<T> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), STAGE_SYNC_READ_TIMEOUT_MS);
+  try {
+    return await read(await fetch(url, { ...init, signal: controller.signal }));
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 /**
  * Fetch exactly the requested scenes. The ids are split into ≤200-id chunks
@@ -146,13 +199,15 @@ export async function fetchScenesByIds(stageId: string, ids: readonly string[]):
 
 async function fetchSceneChunk(stageId: string, ids: readonly string[]): Promise<Scene[]> {
   const params = new URLSearchParams({ ids: ids.join(',') });
-  const response = await fetch(
+  return fetchWithTimeout(
     `/api/stages/${encodeURIComponent(stageId)}/scenes?${params.toString()}`,
     { credentials: 'include' },
+    async (response) => {
+      if (!response.ok) return [];
+      const body = (await response.json()) as { scenes?: unknown };
+      return Array.isArray(body.scenes) ? (body.scenes as Scene[]) : [];
+    },
   );
-  if (!response.ok) return [];
-  const body = (await response.json()) as { scenes?: unknown };
-  return Array.isArray(body.scenes) ? (body.scenes as Scene[]) : [];
 }
 
 /**
@@ -162,11 +217,9 @@ async function fetchSceneChunk(stageId: string, ids: readonly string[]): Promise
  * memoize on `scenes` do not re-render a deck the agent did not touch.
  *
  * Removed ids are dropped; fetched scenes replace by id; the result is sorted
- * by `order` exactly like the full document read. There is no edit-state
- * protection anymore (#1961 decision change 2026-08-23): the agent's fresh version
- * replaces the local scene outright — the user's typed data is guarded on the
- * WRITE side instead (a veto retains the dirt and retries; see
- * `lib/store/stage.ts`), not by freezing the read side.
+ * by `order` exactly like the full document read. A fetched scene replaces the
+ * local one outright, so the caller leaves out any scene with an unsaved edit
+ * (see `useStageFreshnessSync` in `use-workbench-session.ts`).
  *
  * Returns `{scenes, changed}` where `changed` is `false` (and `scenes` the
  * input array) when nothing would be different.
@@ -200,9 +253,108 @@ export function mergeFetchedScenes(input: {
   return { scenes: input.current, changed: false };
 }
 
+/**
+ * Fetched scenes as they go into a store whose own scene list has not been saved
+ * yet: a scene it holds keeps its local position, and a scene new to it goes after
+ * all of them.
+ */
+export function withLocalSceneOrder(current: readonly Scene[], fetched: readonly Scene[]): Scene[] {
+  const orderById = new Map(current.map((scene) => [scene.id, scene.order]));
+  let nextOrder = Math.max(0, ...current.map((scene) => scene.order));
+  return fetched.map((scene) => {
+    const order = orderById.get(scene.id) ?? ++nextOrder;
+    return scene.order === order ? scene : { ...scene, order };
+  });
+}
+
 /** True when every requested id has a matching entry — used by the tests. */
 export function sameIds(a: readonly string[], b: readonly string[]): boolean {
   if (a.length !== b.length) return false;
   const set = new Set(b);
   return a.every((id) => set.has(id));
+}
+
+/** Who teaches a course, as `GET /api/stages/:id/roster` answers it. */
+export interface StageRoster {
+  readonly agentIds?: readonly string[];
+  readonly generatedAgentConfigs?: readonly GeneratedAgentConfig[];
+}
+
+/**
+ * Fetch the course's roster. `null` when it could not be read (a 5xx, a
+ * network error, a hung read aborted at the timeout, a malformed body): the
+ * caller must not advance its baseline
+ * past a roster it has not seen. A 404 -- a host without the route, or no
+ * such course -- is an empty answer, which changes nothing.
+ */
+export async function fetchStageRoster(stageId: string): Promise<StageRoster | null> {
+  try {
+    return await fetchWithTimeout(
+      `/api/stages/${encodeURIComponent(stageId)}/roster`,
+      { credentials: 'include' },
+      async (response) => {
+        if (response.status === 404) return {};
+        if (!response.ok) return null;
+        const body = (await response.json()) as Record<string, unknown> | null;
+        if (!body || typeof body !== 'object') return null;
+        return {
+          ...(Array.isArray(body.agentIds) ? { agentIds: body.agentIds as string[] } : {}),
+          ...(Array.isArray(body.generatedAgentConfigs)
+            ? { generatedAgentConfigs: body.generatedAgentConfigs as GeneratedAgentConfig[] }
+            : {}),
+        };
+      },
+    );
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Whether the fetched roster differs from the one the classroom shows. An
+ * absent roster on the server (a course from before rosters were stored) is
+ * never a change: there is nothing to replace the shown one with. Likewise a
+ * server roster without `agentIds` leaves the shown ones as they are, so they
+ * are compared only when the server has them. Compared as JSON values: member
+ * order and undefined-valued members do not count.
+ */
+export function stageRosterChanged(
+  shown: { readonly agentIds?: readonly string[]; readonly generatedAgentConfigs?: unknown },
+  fresh: StageRoster,
+): boolean {
+  if (!fresh.generatedAgentConfigs) return false;
+  if (!sameJsonValue(shown.generatedAgentConfigs ?? [], fresh.generatedAgentConfigs)) return true;
+  return fresh.agentIds !== undefined && !sameJsonValue(shown.agentIds ?? [], fresh.agentIds);
+}
+
+/**
+ * Whether two rosters are the same, both sides read in full: an absent field
+ * is an empty one. Same JSON-value comparison as {@link stageRosterChanged}.
+ */
+export function sameStageRoster(left: StageRoster, right: StageRoster): boolean {
+  return (
+    sameJsonValue(left.generatedAgentConfigs ?? [], right.generatedAgentConfigs ?? []) &&
+    sameJsonValue(left.agentIds ?? [], right.agentIds ?? [])
+  );
+}
+
+/** Deep equality of two JSON values, regardless of object member order. */
+export function sameJsonValue(left: unknown, right: unknown): boolean {
+  if (left === right) return true;
+  if (Array.isArray(left) || Array.isArray(right)) {
+    if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length) {
+      return false;
+    }
+    return left.every((item, index) => sameJsonValue(item, right[index]));
+  }
+  if (!left || !right || typeof left !== 'object' || typeof right !== 'object') return false;
+  const members = (value: object) =>
+    Object.entries(value).filter(([, member]) => member !== undefined);
+  const leftMembers = members(left);
+  const rightRecord = right as Record<string, unknown>;
+  if (leftMembers.length !== members(right).length) return false;
+  return leftMembers.every(
+    ([key, member]) =>
+      Object.prototype.hasOwnProperty.call(right, key) && sameJsonValue(member, rightRecord[key]),
+  );
 }

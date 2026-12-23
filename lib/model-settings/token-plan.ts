@@ -4,12 +4,13 @@
  *
  * A plan is a workspace provider of a token-plan preset. Connecting it (or
  * saving a new key for it) assigns the preset's recommendations — the default
- * model, the course stages it names, and its image, video, speech and search
- * services — to the slots, as one `slots` change against the view's revision.
+ * model, the course stages it names, and its image, video, speech, search and
+ * fetch services — to the slots, as one `slots` change against the view's revision.
  * What those slots use now (the workspace's own assignments and the server's
  * defaults written on them) is replaced when the user chooses the plan's
  * setup, and kept otherwise (only slots with neither are filled). Slots the
- * deployment locks are never touched.
+ * deployment locks are never touched. The builtin fetch default counts as
+ * unset, so a plan fills it even when keeping the current setup.
  *
  * When several plans are connected, a plan does not take the slots a
  * higher-priority plan recommends (priority is the order of
@@ -78,12 +79,17 @@ export function slotsHeldByHigherPlans(view: ModelSettingsView, presetId: string
   const rank = PLAN_PRESET_ORDER.indexOf(presetId);
   if (rank <= 0) return held;
   for (const higher of PLAN_PRESET_ORDER.slice(0, rank)) {
-    const connected = view.providers.some(
+    const connected = view.providers.filter(
       (provider) => provider.preset === higher && usable(provider),
     );
-    if (!connected) continue;
+    if (!connected.length) continue;
     const preset = view.presets.find((entry) => entry.id === higher);
-    for (const slot of Object.keys(preset?.recommended ?? {})) held.add(slot);
+    for (const slot of Object.keys(preset?.recommended ?? {})) {
+      // A capability none of the plan's accounts has holds nothing.
+      const capability = view.slots.find((entry) => entry.slot === slot)?.capability;
+      if (capability && !connected.some((provider) => provider.capabilities[capability])) continue;
+      held.add(slot);
+    }
   }
   return held;
 }
@@ -113,7 +119,7 @@ export function tokenPlanRecommendation(
     if (offered.models.some((entry) => entry.id === model)) {
       recommendation[slotId] = modelRef(provider.id, model);
     } else if (offered.models.length === 0 && slot.capability !== 'chat') {
-      // A service without models to pick (web search): the provider by itself.
+      // A service without models to pick (web search or fetch): the provider by itself.
       recommendation[slotId] = provider.id;
     }
   }
@@ -137,13 +143,21 @@ export interface PlanConflict {
 /**
  * What a slot itself is set to now: the workspace's own assignment, else the
  * server's default written on it (while nothing of the workspace replaces
- * it); undefined when it only follows its parent or has nothing.
+ * it); undefined when it only follows its parent, has nothing, or uses the
+ * builtin fetch default. Explicit workspace choices always count.
  */
 function currentChoice(
   slot: SlotView,
 ): { current: SlotAssignment; from: PlanConflict['from'] } | undefined {
   if (slot.assignment !== undefined) return { current: slot.assignment, from: 'workspace' };
   if (slot.serverDefault !== undefined && slot.source.kind === 'default') {
+    // The builtin fetch default is open for a plan, including in keep mode.
+    if (
+      slot.capability === 'webFetch' &&
+      slot.effective.status === 'assigned' &&
+      slot.effective.registryId === 'builtin'
+    )
+      return undefined;
     return { current: slot.serverDefault, from: 'default' };
   }
   return undefined;
@@ -194,12 +208,17 @@ export function tokenPlanAssignments(
   view: ModelSettingsView,
   recommendation: Record<string, string>,
   mode: PlanApplyMode,
+  /**
+   * The slots the overwrite was agreed for (those recommended when the user
+   * was asked); a slot recommended only since keeps its current choice.
+   */
+  agreed?: ReadonlySet<string>,
 ): Record<string, SlotAssignment> {
   const set: Record<string, SlotAssignment> = {};
   for (const slot of view.slots) {
     const recommended = recommendation[slot.slot];
     if (recommended === undefined || holds(slot, recommended)) continue;
-    if (currentChoice(slot) && mode === 'keep') continue;
+    if (currentChoice(slot) && (mode === 'keep' || (agreed && !agreed.has(slot.slot)))) continue;
     const { fallback } = assignmentRefs(slot.assignment);
     const change = slotChange(slot, {
       kind: 'model',
@@ -238,10 +257,16 @@ async function assignRecommendation(
   preset: PresetView,
   providerId: string,
   mode: PlanApplyMode,
+  agreed: ReadonlySet<string>,
 ): Promise<Exclude<FirstRunResult, { status: 'failed' }>> {
   const provider = view.providers.find((entry) => entry.id === providerId);
   if (!provider) return { status: 'partial', providerId, reason: 'not-added' };
-  const set = tokenPlanAssignments(view, tokenPlanRecommendation(view, preset, provider), mode);
+  const set = tokenPlanAssignments(
+    view,
+    tokenPlanRecommendation(view, preset, provider),
+    mode,
+    agreed,
+  );
   const assigned = Object.keys(set);
   if (!assigned.length) {
     return isLlmConfigured(view)
@@ -275,17 +300,23 @@ export async function connectTokenPlan(
 ): Promise<FirstRunResult> {
   const existing = workspacePlanProvider(view, preset.id);
   const providerId = existing?.id ?? newProviderId(view, preset.id);
+  // What the user was asked about (see connectConflicts): a capability the new
+  // key turns out to have that the old one lacked must not overwrite a choice
+  // nobody agreed to replace.
+  const agreed = new Set(
+    Object.keys(tokenPlanRecommendation(view, preset, prospectivePlanProvider(view, preset))),
+  );
   const change: ModelSettingsChange = existing
     ? { kind: 'provider', id: existing.id, preset: existing.preset, apiKey }
     : providerChange(providerId, { ...emptyDraft(preset.id), apiKey }, preset);
   const added = await apply(change, view);
-  if (added.ok) return assignRecommendation(apply, added.view, preset, providerId, mode);
+  if (added.ok) return assignRecommendation(apply, added.view, preset, providerId, mode, agreed);
   if (added.reason === 'unconfirmed') {
     if (!added.view) {
       return { status: 'partial', providerId, reason: 'unconfirmed-add', message: added.message };
     }
     if (added.view.providers.some((provider) => provider.id === providerId)) {
-      return assignRecommendation(apply, added.view, preset, providerId, mode);
+      return assignRecommendation(apply, added.view, preset, providerId, mode, agreed);
     }
   }
   return { status: 'failed', reason: added.reason, message: added.message };

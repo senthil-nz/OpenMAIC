@@ -1,7 +1,10 @@
-import type { TTSProviderId } from '@/lib/audio/types';
+import uniqBy from 'lodash/uniqBy';
+import type { AccountVoice, TTSProviderId, ConfiguredTTSVoice } from '@/lib/audio/types';
 import { isCustomTTSProvider } from '@/lib/audio/types';
 import type { AgentConfig } from '@/lib/orchestration/registry/types';
 import {
+  QWEN_VOICE_CLONE_GROUP_ID,
+  isProviderCloneVoice,
   isQwenCatalogVoice,
   isQwenCloneVoice,
   isQwenVoiceCloneModel,
@@ -37,7 +40,10 @@ export interface AgentVoiceOverride {
 /** Persisted per-agent voice picks, keyed by agent id (settings store). */
 export type AgentVoiceOverrides = Record<string, AgentVoiceOverride>;
 
-type ProviderConfigMap = Record<string, (TTSEnablementConfig & { modelId?: string }) | undefined>;
+type ProviderConfigMap = Record<
+  string,
+  (TTSEnablementConfig & { modelId?: string; voices?: ConfiguredTTSVoice[] }) | undefined
+>;
 
 /** Prefer a persisted narrator binding, retaining the global fallback when it is unusable. */
 export function resolveNarratorVoiceBinding(
@@ -54,13 +60,22 @@ export function resolveNarratorVoiceBinding(
       bound.providerId,
       bound.voiceId,
       providerConfigs[bound.providerId]?.modelId || bound.modelId,
+      providerConfigs[bound.providerId]?.voices,
     )
   ) {
     // Qwen clone IDs are account-scoped but self-contained: local IndexedDB is
     // not an authority. Catalog voices remain validated against the catalog.
     return {
       providerId: bound.providerId,
-      modelId: resolveTTSModelForVoice(bound.providerId, bound.voiceId, bound.modelId),
+      modelId: resolveTTSModelForVoice(
+        bound.providerId,
+        bound.voiceId,
+        bound.providerId === 'qwen-tts' &&
+          providerConfigs[bound.providerId]?.voices?.some((voice) => voice.id === bound.voiceId)
+          ? (providerConfigs[bound.providerId]?.modelId ?? bound.modelId)
+          : bound.modelId,
+        providerConfigs[bound.providerId]?.voices,
+      ),
       voiceId: bound.voiceId,
     };
   }
@@ -70,6 +85,7 @@ export function resolveNarratorVoiceBinding(
       globalVoice.providerId,
       globalVoice.voiceId,
       globalVoice.modelId,
+      providerConfigs[globalVoice.providerId]?.voices,
     ),
   };
 }
@@ -81,9 +97,14 @@ export function resolveNarratorVoiceBinding(
  *
  * 1. If the user picked a voice for this agent (persisted `overrides`, keyed by
  *    agent id) whose provider is in `enabledProviders` (and the voiceId is
- *    known), use it; the agent's own voiceConfig is validated the same way next.
- * 2. Otherwise, deterministically pick the first provider in the given list by
- *    index. Whether browser-native can be picked depends on the caller's list:
+ *    known), use it. Next try the saved roster voice, including a registered
+ *    clone or a custom voice whose personal catalogue is temporarily unavailable.
+ * 2. Otherwise, deterministically pick the first provider in the given list.
+ *    When the agent's gender is male or female and the catalogue lists that
+ *    gender, the index is taken inside that subset. A catalogue with no
+ *    male/female data, or an agent whose gender is unknown, keeps the index
+ *    on the full list. Whether browser-native can be picked depends on the
+ *    caller's list:
  *    getEnabledProvidersWithVoices excludes it, getSelectableProvidersWithVoices
  *    appends it LAST, so it is only the index target when it is the sole enabled
  *    provider (i.e. the user opted into browser-native only).
@@ -95,11 +116,11 @@ export function resolveAgentVoice(
   agentIndex: number,
   enabledProviders: ProviderWithVoices[],
   overrides?: AgentVoiceOverrides,
+  unverifiedProviderId?: string,
 ): ResolvedVoice | null {
   // Candidates in priority order: the user's persisted per-agent override
   // (settings store — survives reloads; registry records for default/generated
-  // agents do not), then the agent's own voiceConfig. Each is honored only
-  // when its provider is still enabled and the voice is known.
+  // agents do not), then the agent's own voiceConfig.
   const candidates = [overrides?.[agent.id], agent.voiceConfig];
   for (const choice of candidates) {
     if (!choice) continue;
@@ -114,11 +135,20 @@ export function resolveAgentVoice(
     const fromEnabled = enabledProviders.find((p) => p.providerId === choice.providerId);
     if (!fromEnabled) continue;
     if (choice.providerId === 'qwen-tts') {
-      const catalogVoice = isQwenCatalogVoice(choice.voiceId);
+      const catalogVoice = isQwenCatalogVoice(choice.voiceId, fromEnabled.configuredVoices);
       if (catalogVoice || choice.voiceId.trim()) {
         return {
           providerId: choice.providerId,
-          modelId: resolveTTSModelForVoice(choice.providerId, choice.voiceId, choice.modelId),
+          modelId: resolveTTSModelForVoice(
+            choice.providerId,
+            choice.voiceId,
+            (fromEnabled.configuredVoiceList
+              ? fromEnabled.modelGroups.find((group) =>
+                  group.voices.some((voice) => voice.id === choice.voiceId),
+                )?.modelId
+              : undefined) ?? choice.modelId,
+            fromEnabled.configuredVoices,
+          ),
           voiceId: choice.voiceId,
         };
       }
@@ -139,13 +169,34 @@ export function resolveAgentVoice(
       : true;
     // Without compatibility metadata, legacy providers are assumed to accept
     // their known voices on the configured default model, preserving prior behavior.
+    const configuredLegacyVoice =
+      fromEnabled.configuredVoiceList &&
+      !!declaredVoice &&
+      voiceServesModel(choice.providerId, choice.voiceId, fromEnabled.modelGroups[0]?.modelId);
+    // Explicit provider-local membership is authoritative even when its id
+    // collides with a built-in voice restricted to a different vendor model.
+    const configuredCatalogueVoice =
+      fromEnabled.configuredVoiceList &&
+      fromEnabled.modelGroups.some((group) =>
+        group.voices.some((voice) => voice.id === choice.voiceId),
+      );
     const modelCompatible =
-      matchingModelGroup?.voices.some((voice) => voice.id === choice.voiceId) ??
-      staleModelCanUseDefault;
+      configuredCatalogueVoice ||
+      configuredLegacyVoice ||
+      (matchingModelGroup?.voices.some((voice) => voice.id === choice.voiceId) ??
+        staleModelCanUseDefault);
     // The provider's list holds only the voices its model in use can speak.
     const offered =
-      !declaredVoice || fromEnabled.voices.some((voice) => voice.id === choice.voiceId);
-    if (allVoiceIds.has(choice.voiceId) && modelCompatible && offered) {
+      configuredLegacyVoice ||
+      !declaredVoice ||
+      fromEnabled.voices.some((voice) => voice.id === choice.voiceId);
+    // The server validated the roster when it was saved. A personal catalogue
+    // can be offline while synthesis still accepts that voice.
+    const rosterBinding =
+      choice === agent.voiceConfig &&
+      (isProviderCloneVoice(choice.providerId, choice.voiceId) ||
+        (!declaredVoice && choice.providerId === unverifiedProviderId && !!choice.voiceId.trim()));
+    if (rosterBinding || (allVoiceIds.has(choice.voiceId) && modelCompatible && offered)) {
       return {
         providerId: choice.providerId,
         ...(matchingModelGroup ? { modelId: choice.modelId } : {}),
@@ -154,31 +205,53 @@ export function resolveAgentVoice(
     }
   }
 
-  // Fallback: deterministic pick among enabled providers (canonical order).
-  return resolveDeterministicFallbackVoice(enabledProviders, agentIndex);
+  // Fallback: index inside the agent's gender when the catalogue lists it.
+  // No male/female data, or an unknown agent gender, keeps the full-list index.
+  return resolveDeterministicFallbackVoice(enabledProviders, agentIndex, agentBinaryGender(agent));
+}
+
+/** Explicit voiceDesign.gender wins. A missing field keeps the English identity words. */
+function agentBinaryGender(agent: AgentConfig): 'male' | 'female' | undefined {
+  const explicit = agent.voiceDesign?.gender;
+  if (explicit === 'male' || explicit === 'female') return explicit;
+  const identity = agent.voiceDesign?.identity;
+  if (!identity) return undefined;
+  const female = /\bfemale\b/i.test(identity);
+  const male = /\bmale\b/i.test(identity);
+  if (female === male) return undefined;
+  return female ? 'female' : 'male';
 }
 
 /**
  * The deterministic last-resort voice pick shared by `resolveAgentVoice` and
  * the narrator fallback: the first ENABLED provider in canonical order and one
  * of its catalog voices (Qwen clones are excluded — only catalog voices are
- * guaranteed usable without account state). Returns null when no enabled
- * provider can serve a voice.
+ * guaranteed usable without account state). When `agentGender` is male or
+ * female and this provider lists voices of that gender, the index is taken
+ * inside that subset. Otherwise the index is taken on the full fallback list:
+ * a catalogue with no male/female data, an unknown agent gender, or a gender
+ * the catalogue does not list. Returns null when no enabled provider can serve
+ * a voice.
  */
 export function resolveDeterministicFallbackVoice(
   enabledProviders: ProviderWithVoices[],
   index: number,
+  agentGender?: 'male' | 'female',
 ): ResolvedVoice | null {
   if (enabledProviders.length === 0) return null;
   const first = enabledProviders[0];
   const fallbackVoices =
     first.providerId === 'qwen-tts'
-      ? first.voices.filter((voice) => isQwenCatalogVoice(voice.id))
+      ? first.voices.filter((voice) => isQwenCatalogVoice(voice.id, first.configuredVoices))
       : first.voices;
   if (fallbackVoices.length === 0) return null;
+  const sameGender = agentGender
+    ? fallbackVoices.filter((voice) => voice.gender === agentGender)
+    : [];
+  const pool = sameGender.length > 0 ? sameGender : fallbackVoices;
   return {
     providerId: first.providerId,
-    voiceId: fallbackVoices[index % fallbackVoices.length].id,
+    voiceId: pool[index % pool.length].id,
   };
 }
 
@@ -196,22 +269,28 @@ export function narratorBindingDiffers(
 /** The deterministic last-resort narrator voice among the enabled providers, or null. */
 export function deterministicNarratorVoice(
   providerConfigs: ProviderConfigMap,
+  isUnavailable: (voice: ResolvedVoice) => boolean,
 ): ResolvedVoice | null {
+  const providers = getEnabledProvidersWithVoices(
+    providerConfigs as Parameters<typeof getEnabledProvidersWithVoices>[0],
+  );
+  for (const provider of providers) {
+    provider.voices = provider.voices.filter(
+      (voice) => !isUnavailable({ providerId: provider.providerId, voiceId: voice.id }),
+    );
+  }
   return resolveDeterministicFallbackVoice(
-    getEnabledProvidersWithVoices(
-      providerConfigs as Parameters<typeof getEnabledProvidersWithVoices>[0],
-    ),
+    providers.filter((provider) => provider.voices.length),
     0,
   );
 }
 
 /**
  * The one voice a narration clip is retried with after the provider said the
- * voice clone it used does not exist (QWEN_VC_VOICE_NOT_FOUND), or null when
+ * voice it used is unavailable for the account, or null when
  * no retry applies. Only a clip that used the bound narrator voice is
- * retried: with the global voice when the binding differs from it, else (a
- * pinned narrator, bound == global) with the deterministic enabled-provider
- * pick — unless the clip already used an explicit fallback voice.
+ * retried. Prefer the global voice, then a voice from the enabled catalogue,
+ * skipping any voice the account already rejected.
  */
 export function narratorVoiceAfterMissingClone(input: {
   bound: AgentConfig['voiceConfig'] | undefined;
@@ -219,16 +298,21 @@ export function narratorVoiceAfterMissingClone(input: {
   failed: ResolvedVoice;
   providerConfigs: ProviderConfigMap;
   usedFallbackVoice: boolean;
+  isUnavailable?: (voice: ResolvedVoice) => boolean;
 }): ResolvedVoice | null {
   const { bound, globalVoice, failed } = input;
-  if (!bound || bound.providerId !== failed.providerId || bound.voiceId !== failed.voiceId) {
+  if (input.usedFallbackVoice || !bound || narratorBindingDiffers(bound, failed)) {
     return null;
   }
-  if (narratorBindingDiffers(bound, globalVoice)) {
+  const isUnavailable = (voice: ResolvedVoice) =>
+    !narratorBindingDiffers(failed, voice) || !!input.isUnavailable?.(voice);
+  if (
+    !isUnavailable(globalVoice) &&
+    isTTSProviderEnabled(globalVoice.providerId, input.providerConfigs[globalVoice.providerId])
+  ) {
     return resolveNarratorVoiceBinding(undefined, globalVoice, input.providerConfigs);
   }
-  if (input.usedFallbackVoice) return null;
-  return deterministicNarratorVoice(input.providerConfigs);
+  return deterministicNarratorVoice(input.providerConfigs, isUnavailable);
 }
 
 /**
@@ -244,15 +328,23 @@ export function narratorVoiceAfterMissingClone(input: {
 export function resolveNarratorVoiceForGeneration(
   providerId: TTSProviderId,
   voiceId: string | undefined,
-  providerConfig: (TTSEnablementConfig & { modelId?: string }) | undefined,
+  providerConfig:
+    | (TTSEnablementConfig & { modelId?: string; voices?: ConfiguredTTSVoice[] })
+    | undefined,
 ): ResolvedVoice | undefined {
   const trimmed = voiceId?.trim();
   if (!providerId || !trimmed) return undefined;
   if (!isTTSProviderEnabled(providerId, providerConfig)) return undefined;
-  if (!voiceServesModel(providerId, trimmed, providerConfig?.modelId)) return undefined;
+  if (!voiceServesModel(providerId, trimmed, providerConfig?.modelId, providerConfig?.voices))
+    return undefined;
   const modelId =
-    providerId === 'qwen-tts' && isQwenCloneVoice(trimmed)
-      ? resolveTTSModelForVoice(providerId, trimmed, providerConfig?.modelId)
+    providerId === 'qwen-tts' && isQwenCloneVoice(trimmed, providerConfig?.voices)
+      ? resolveTTSModelForVoice(
+          providerId,
+          trimmed,
+          providerConfig?.modelId,
+          providerConfig?.voices,
+        )
       : undefined;
   return { providerId, voiceId: trimmed, ...(modelId ? { modelId } : {}) };
 }
@@ -287,7 +379,17 @@ export interface ModelVoiceGroup {
 export interface ProviderWithVoices {
   providerId: TTSProviderId;
   providerName: string;
-  voices: Array<{ id: string; name: string; language?: string }>;
+  voices: Array<{
+    id: string;
+    name: string;
+    language?: string;
+    /** Catalogue gender, when the provider lists one. `neutral` is explicit. */
+    gender?: 'male' | 'female' | 'neutral';
+  }>;
+  /** A display-only replacement; existing compatible built-in bindings remain valid. */
+  configuredVoiceList?: true;
+  /** Ordinary catalogue entries, excluding merged user clones. */
+  configuredVoices?: ConfiguredTTSVoice[];
   modelGroups: ModelVoiceGroup[]; // voices grouped by model
 }
 
@@ -316,6 +418,8 @@ export function getEnabledProvidersWithVoices(
       modelId?: string;
       providerOptions?: Record<string, unknown>;
       customName?: string;
+      voices?: ConfiguredTTSVoice[];
+      accountVoices?: AccountVoice[];
     }
   >,
   voiceProfiles: UserVoiceProfile[] = [],
@@ -330,7 +434,6 @@ export function getEnabledProvidersWithVoices(
 
     const providerConfig = ttsProvidersConfig[providerId];
     if (!isTTSProviderEnabled(providerId, providerConfig)) continue;
-
     const providerProfiles = voiceProfiles.filter(
       (profile) =>
         (profile.providerId || VOXCPM_TTS_PROVIDER_ID) === providerId && profile.kind === 'clone',
@@ -356,14 +459,67 @@ export function getEnabledProvidersWithVoices(
             language: 'auto',
           }));
 
+    // Only an explicit provider-local list replaces the built-in catalogue.
+    if (providerConfig?.voices?.length) {
+      const voices = providerConfig.voices.map((voice) => ({
+        ...voice,
+        language: voice.language ?? 'auto',
+      }));
+      const modelId = providerConfig.modelId ?? config.defaultModelId ?? '';
+      const extraVoices = config.configuredCatalogueExcludesSavedVoices
+        ? []
+        : userVoices.filter((voice) => !voices.some((entry) => entry.id === voice.id));
+      const allVoices = [...voices, ...extraVoices];
+      result.push({
+        providerId,
+        providerName: config.name,
+        configuredVoiceList: true,
+        configuredVoices: providerConfig.voices,
+        voices: allVoices,
+        modelGroups: [
+          {
+            modelId,
+            modelName: modelId || config.name,
+            voices:
+              providerId === VOXCPM_TTS_PROVIDER_ID || config.supportsAccountVoices
+                ? allVoices
+                : voices,
+          },
+          ...(providerId === 'qwen-tts' && extraVoices.length
+            ? [
+                {
+                  modelId: QWEN_VOICE_CLONE_GROUP_ID,
+                  modelName: 'CosyVoice Voice Clone',
+                  voices: extraVoices,
+                },
+              ]
+            : []),
+        ],
+      });
+      continue;
+    }
+
     {
+      // A browser-saved clone keeps its friendly name when the account lists
+      // the same ID. Registry voices retain their model compatibility metadata.
+      const additionalVoices = uniqBy(
+        [
+          ...userVoices,
+          ...(providerConfig?.accountVoices ?? []).map((voice) => ({
+            ...voice,
+            language: voice.language ?? 'auto',
+          })),
+        ],
+        'id',
+      ).filter((voice) => !config.voices.some((preset) => preset.id === voice.id));
       const allVoices = [
         ...config.voices.map((v) => ({
           id: v.id,
           name: v.name,
           language: v.language,
+          ...(v.gender ? { gender: v.gender } : {}),
         })),
-        ...userVoices,
+        ...additionalVoices,
       ];
 
       // Build model groups
@@ -376,10 +532,8 @@ export function getEnabledProvidersWithVoices(
               : config.voices
                   .filter((v) => !v.compatibleModels || v.compatibleModels.includes(model.id))
                   .map((v) => ({ id: v.id, name: v.name, language: v.language }));
-          if (providerId === VOXCPM_TTS_PROVIDER_ID) {
-            compatibleVoices.push(...userVoices);
-          } else if (providerId !== 'qwen-tts' || isQwenVoiceCloneModel(model.id)) {
-            compatibleVoices.push(...userVoices);
+          if (providerId !== 'qwen-tts' || isQwenVoiceCloneModel(model.id)) {
+            compatibleVoices.push(...additionalVoices);
           }
           modelGroups.push({
             modelId: model.id,
@@ -466,14 +620,7 @@ export interface BrowserVoiceLike {
  * client layer; server-side generation uses getEnabledProvidersWithVoices).
  */
 export function getSelectableProvidersWithVoices(
-  ttsProvidersConfig: Record<
-    string,
-    TTSEnablementConfig & {
-      modelId?: string;
-      providerOptions?: Record<string, unknown>;
-      customName?: string;
-    }
-  >,
+  ttsProvidersConfig: Parameters<typeof getEnabledProvidersWithVoices>[0],
   voiceProfiles: UserVoiceProfile[] = [],
   browserVoices: BrowserVoiceLike[] = [],
 ): ProviderWithVoices[] {

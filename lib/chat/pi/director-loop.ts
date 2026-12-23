@@ -1,15 +1,20 @@
+import type { WhiteboardPreview } from '@/lib/chat/pi/whiteboard-preview';
 import { convertToLlm, type AgentTool } from '@earendil-works/pi-agent-core';
 import type { LanguageModel } from 'ai';
 import { buildAgent } from '@/lib/agent/runtime/build-agent';
+import type { AgentLifecycleObserver, ToolEventObserver } from '@/lib/agent/runtime/tool-observer';
 import { createCallLlmStreamFn } from '@/lib/agent/runtime/stream-fn';
+import { providerActionRequired } from '@/lib/server/llm-error-response';
 import type { AgentConfig } from '@/lib/orchestration/registry/types';
 import type { AgentTurnSummary, WhiteboardActionRecord } from '@/lib/orchestration/types';
 import type { StatelessChatRequest, StatelessEvent } from '@/lib/types/chat';
 import type { ThinkingConfig } from '@/lib/types/provider';
 import { buildDirectorPrompt, buildUserPrompt, toHistoryMessages } from './prompts';
 import { createDirectorCompactionRuntime } from './director-compaction';
-import type { DirectorToolTraceEntry, SendEvent } from './types';
+import { createDirectorTailStateTransform } from './director-tail-state';
+import type { DirectorToolTraceEntry, PiStreamFnFactory, SendEvent } from './types';
 import type { ChildRuntimeMode } from './child-runtime';
+import { createAbortableSend } from './send';
 import { buildCallAgentTool } from './tools/call-agent';
 import { buildCloseSessionTool } from './tools/close-session';
 import { buildCueUserTool } from './tools/cue-user';
@@ -19,6 +24,7 @@ import {
   type DirectorSceneEvidencePacket,
 } from './tools/read-scene';
 import type { NativeWebSearchConfig } from './tools/web-search';
+import type { ClassroomFetchUrlOptions } from '@/lib/server/agent-runtime/fetch-url';
 import type { WhiteboardRuntimeService } from '@/lib/whiteboard/runtime/store';
 import type { ResolvedElementReference } from './element-reference';
 
@@ -34,29 +40,48 @@ export async function runPiDirectorLoop(opts: {
   agentConfigs: AgentConfig[];
   send: SendEvent;
   languageModel: LanguageModel;
+  supportsToolImages?: boolean;
+  whiteboardPreview?: WhiteboardPreview;
+  onToolEvent?: ToolEventObserver;
+  onLifecycleEvent?: AgentLifecycleObserver;
+  createRunId?: () => string;
+  streamFnFactory?: PiStreamFnFactory;
   thinkingConfig: ThinkingConfig;
   maxOutputTokens?: number;
   contextWindow?: number;
   abortSignal: AbortSignal;
   signal: AbortSignal;
-  maxAgentTurns: number;
-  maxActionsPerAgent: number;
   enableWhiteboardTools: boolean;
   childRuntimeMode?: ChildRuntimeMode;
   enableNativeChildSpotlight?: boolean;
   nativeWebSearchConfig?: NativeWebSearchConfig;
+  nativeWebFetch?: ClassroomFetchUrlOptions;
   nativeWhiteboardService?: WhiteboardRuntimeService;
   nativeWhiteboardStageId?: string;
-  nativeWhiteboardLearnerKey?: string;
   requestStartManualVisibilityRevision?: number;
+  /** Per-request Native delegation budget; Legacy retains its existing policy. */
+  maxNativeDelegations?: number;
 }): Promise<void> {
+  const signal = AbortSignal.any([opts.signal, opts.abortSignal]);
+  if (signal.aborted) return;
+  const send = createAbortableSend(opts.send, signal);
+  const nativeDelegationBudget = opts.maxNativeDelegations ?? 8;
+  if (!Number.isSafeInteger(nativeDelegationBudget) || nativeDelegationBudget < 1) {
+    throw new Error('maxNativeDelegations must be a positive safe integer');
+  }
   let totalAgents = 0;
   let totalActions = 0;
   let agentHadContent = false;
+  // A teacher/assistant call failed or stayed empty. It only widens cue_user and
+  // drives a fixed client notice for an unclassified failure.
+  let teachingAgentFailedOrEmpty = false;
   let userCued = false;
   let sessionClosed = false;
   let endReason: string | undefined;
   let directorToolCalls = 0;
+  let rejectedTerminalCalls = 0;
+  let lastRejectionAgentTurns = 0;
+  let rejectionLimitReached = false;
   const pendingSceneEvidence = new Map<string, DirectorSceneEvidencePacket>();
   // Request-scoped read-only evidence. `metadata` exists only when a component was
   // referenced; area state alone carries content without any element identity.
@@ -70,7 +95,6 @@ export async function runPiDirectorLoop(opts: {
         })
       : undefined;
   const directorToolTrace: DirectorToolTraceEntry[] = [];
-  const maxDirectorToolCalls = Math.max(opts.maxAgentTurns * 3, opts.maxAgentTurns + 3);
   const piAgentResponses: AgentTurnSummary[] = [];
   const piWhiteboardLedger: WhiteboardActionRecord[] = [];
   const requestStartCurrentScene = (() => {
@@ -92,27 +116,25 @@ export async function runPiDirectorLoop(opts: {
     });
   })();
   const getAgentTurnCount = (): number => piAgentResponses.length;
-  const isTeachingSubstantiveTurn = (summary: AgentTurnSummary): boolean => {
-    const agent = opts.agentConfigs.find((candidate) => candidate.id === summary.agentId);
-    return (
-      (agent?.role === 'teacher' || agent?.role === 'assistant') &&
-      (summary.contentPreview.trim().length > 0 || summary.actionCount > 0)
-    );
+  const isTeachingAgent = (agentId: string): boolean => {
+    const role = opts.agentConfigs.find((candidate) => candidate.id === agentId)?.role;
+    return role === 'teacher' || role === 'assistant';
   };
+  const hasSubstance = (summary: AgentTurnSummary): boolean =>
+    summary.contentPreview.trim().length > 0 || summary.actionCount > 0;
+  const isTeachingSubstantiveTurn = (summary: AgentTurnSummary): boolean =>
+    isTeachingAgent(summary.agentId) && hasSubstance(summary);
   const hasTeachingSubstantiveTurn = (): boolean =>
     piAgentResponses.some(isTeachingSubstantiveTurn);
   const hasVisibleAgentTurn = (): boolean =>
     piAgentResponses.some((summary) => summary.contentPreview.trim().length > 0);
-  const hasAgentContent = (): boolean =>
-    piAgentResponses.some(
-      (summary) => summary.contentPreview.trim().length > 0 || summary.actionCount > 0,
-    );
+  const hasAgentContent = (): boolean => piAgentResponses.some(hasSubstance);
   const cueUser = async (
     data: Extract<StatelessEvent, { type: 'cue_user' }>['data'],
   ): Promise<boolean> => {
     if (userCued) return false;
     userCued = true;
-    await opts.send({ type: 'cue_user', data });
+    await send({ type: 'cue_user', data });
     return true;
   };
   const closeSession = async (data: { endReason?: string }): Promise<boolean> => {
@@ -122,12 +144,19 @@ export async function runPiDirectorLoop(opts: {
     return true;
   };
 
-  const streamFn = createCallLlmStreamFn({
+  let directorError: unknown;
+  let childProviderError: unknown;
+  const factory = opts.streamFnFactory ?? createCallLlmStreamFn;
+  const streamFn = factory({
     languageModel: opts.languageModel,
     maxOutputTokens: opts.maxOutputTokens,
     thinkingConfig: opts.thinkingConfig,
     source: 'pi-chat-director',
-    abortSignal: opts.abortSignal,
+    includeUserImages: opts.childRuntimeMode === 'native' && opts.supportsToolImages === true,
+    abortSignal: signal,
+    onError: (error) => {
+      directorError = providerActionRequired(error) ? error : undefined;
+    },
   });
   const compactionRuntime = createDirectorCompactionRuntime({
     streamFn,
@@ -145,11 +174,29 @@ export async function runPiDirectorLoop(opts: {
     buildCallAgentTool({
       body: opts.body,
       agentConfigs: opts.agentConfigs,
-      send: opts.send,
+      send,
       languageModel: opts.languageModel,
-      onAgentDone: (summary) => {
-        totalAgents += 1;
+      supportsToolImages: opts.supportsToolImages,
+      whiteboardPreview: opts.whiteboardPreview,
+      onToolEvent: opts.onToolEvent,
+      onLifecycleEvent: opts.onLifecycleEvent,
+      createRunId: opts.createRunId,
+      streamFnFactory: (options, agent) =>
+        factory(
+          {
+            ...options,
+            onError: (error) => {
+              if (providerActionRequired(error)) childProviderError ??= error;
+            },
+          },
+          agent,
+        ),
+      onAgentDone: (summary, outcome) => {
+        if (outcome?.completed !== false) totalAgents += 1;
         if (summary.contentPreview || summary.actionCount > 0) agentHadContent = true;
+        if (isTeachingAgent(summary.agentId) && (outcome?.failed || !hasSubstance(summary))) {
+          teachingAgentFailedOrEmpty = true;
+        }
         piAgentResponses.push(summary);
       },
       onActionDone: (record) => {
@@ -158,9 +205,7 @@ export async function runPiDirectorLoop(opts: {
       },
       thinkingConfig: opts.thinkingConfig,
       maxOutputTokens: opts.maxOutputTokens,
-      abortSignal: opts.abortSignal,
-      maxAgentTurns: opts.maxAgentTurns,
-      getAgentTurnCount,
+      abortSignal: signal,
       getAgentResponses: () => [
         ...(opts.body.directorState?.agentResponses ?? []),
         ...piAgentResponses,
@@ -168,14 +213,13 @@ export async function runPiDirectorLoop(opts: {
       // storeState is already the request-start whiteboard snapshot, so replay
       // only mutations produced during this request in child-agent prompts.
       getWhiteboardLedger: () => piWhiteboardLedger,
-      maxActionsPerAgent: opts.maxActionsPerAgent,
       enableWhiteboardTools: opts.enableWhiteboardTools,
       childRuntimeMode: opts.childRuntimeMode ?? 'legacy',
       enableNativeChildSpotlight: opts.enableNativeChildSpotlight === true,
       nativeWebSearchConfig: opts.nativeWebSearchConfig,
+      nativeWebFetch: opts.nativeWebFetch,
       nativeWhiteboardService: opts.nativeWhiteboardService,
       nativeWhiteboardStageId: opts.nativeWhiteboardStageId,
-      nativeWhiteboardLearnerKey: opts.nativeWhiteboardLearnerKey,
       requestStartManualVisibilityRevision: opts.requestStartManualVisibilityRevision ?? 0,
       requestStartCurrentScene,
       isUserCued: () => userCued,
@@ -208,7 +252,9 @@ export async function runPiDirectorLoop(opts: {
     buildCueUserTool({
       cueUser,
       getLastAgentId: () => piAgentResponses.at(-1)?.agentId,
-      canCueUser: hasTeachingSubstantiveTurn,
+      // After a failed or empty teaching call the Director may hand the turn
+      // back instead of re-calling an agent only to satisfy this check.
+      canCueUser: () => hasTeachingSubstantiveTurn() || teachingAgentFailedOrEmpty,
       cueUserSkipReason: 'no_substantive_teaching_turn',
       isSessionClosed: () => sessionClosed,
     }),
@@ -216,13 +262,44 @@ export async function runPiDirectorLoop(opts: {
 
   const director = buildAgent({
     streamFn,
-    systemPrompt: buildDirectorPrompt(opts.body, opts.agentConfigs, opts.maxAgentTurns),
+    toolObserver:
+      opts.onToolEvent || opts.onLifecycleEvent
+        ? {
+            identity: { actor: 'director' },
+            runId: opts.createRunId?.(),
+            createRunId: opts.createRunId,
+            onEvent: opts.onToolEvent,
+            onLifecycleEvent: opts.onLifecycleEvent,
+          }
+        : undefined,
+    systemPrompt: buildDirectorPrompt(
+      opts.body,
+      opts.agentConfigs,
+      opts.childRuntimeMode === 'native',
+      Boolean(opts.nativeWhiteboardService),
+      opts.childRuntimeMode === 'native' && opts.nativeWebFetch
+        ? { searchConfigured: Boolean(opts.nativeWebSearchConfig) }
+        : undefined,
+    ),
     tools,
     allowedToolNames: new Set(tools.map((tool) => tool.name)),
     history: toHistoryMessages(opts.body.messages, null),
-    transformContext: compactionRuntime.transformContext,
+    transformContext:
+      opts.childRuntimeMode === 'native'
+        ? createDirectorTailStateTransform({
+            preview: opts.whiteboardPreview,
+            body: opts.body,
+            service: opts.nativeWhiteboardService,
+            stageId: opts.nativeWhiteboardStageId,
+            getAgentResponses: () => [
+              ...(opts.body.directorState?.agentResponses ?? []),
+              ...piAgentResponses,
+            ],
+            compaction: compactionRuntime,
+          })
+        : (messages, signal) => compactionRuntime.transformContext(messages, signal),
     convertToLlm,
-    afterToolCall: (context) => {
+    afterToolCall: async (context) => {
       directorToolCalls += 1;
       const evidenceStatus =
         context.toolCall.name === 'read_scene'
@@ -236,13 +313,43 @@ export async function runPiDirectorLoop(opts: {
         .slice(0, 800);
       directorToolTrace.push({
         sequence: directorToolCalls,
+        toolCallId: context.toolCall.id,
         toolName: context.toolCall.name,
         args: context.args,
         isError,
         resultPreview,
         details: context.result.details,
       });
-      const terminate = sessionClosed || userCued || directorToolCalls >= maxDirectorToolCalls;
+      const details = context.result.details as { skipped?: boolean; reason?: string } | undefined;
+      if (
+        ((context.toolCall.name === 'cue_user' &&
+          details?.reason === 'no_substantive_teaching_turn') ||
+          (context.toolCall.name === 'close_session' &&
+            details?.reason === 'no_visible_agent_turn')) &&
+        details.skipped === true
+      ) {
+        rejectedTerminalCalls =
+          lastRejectionAgentTurns === piAgentResponses.length ? rejectedTerminalCalls + 1 : 1;
+        lastRejectionAgentTurns = piAgentResponses.length;
+        if (rejectedTerminalCalls >= 3) rejectionLimitReached = true;
+      }
+      // Count completed attempts, including successful delegations. A successful
+      // child must not allow a Director to repeat the same request indefinitely.
+      // call_agent already refuses later calls in this batch after cue_user.
+      if (
+        opts.childRuntimeMode === 'native' &&
+        piAgentResponses.length >= nativeDelegationBudget &&
+        !sessionClosed &&
+        !userCued &&
+        childProviderError === undefined
+      ) {
+        endReason = 'delegation_limit';
+        await cueUser({ fromAgentId: piAgentResponses.at(-1)?.agentId });
+      }
+      // Pi terminates only when every result in the batch requests it. Keep the
+      // flag set for later tools/batches once repeated rejection exhausts recovery.
+      const terminate =
+        sessionClosed || userCued || childProviderError !== undefined || rejectionLimitReached;
       if (!terminate && !evidenceError) return undefined;
       return {
         ...(terminate ? { terminate: true } : {}),
@@ -251,47 +358,54 @@ export async function runPiDirectorLoop(opts: {
     },
   });
 
+  const abortDirector = () => director.abort();
+  signal.addEventListener('abort', abortDirector, { once: true });
   try {
+    signal.throwIfAborted();
     const directorEvidence = [opts.elementReference?.directorSummary, opts.interactiveStateNote]
       .filter(Boolean)
       .join('\n');
     await director.prompt(buildUserPrompt(opts.body, directorEvidence || undefined));
     await director.waitForIdle();
+    if (signal.aborted) return;
+
+    // Pi settles provider failures in state rather than rejecting prompt(). Let
+    // the route log and stream the actual reason instead of emitting a normal done.
+    if (director.state.errorMessage) throw directorError ?? new Error(director.state.errorMessage);
+    if (childProviderError !== undefined) throw childProviderError;
+
+    if (!sessionClosed && !userCued && hasAgentContent()) {
+      await cueUser({ fromAgentId: piAgentResponses.at(-1)?.agentId });
+    }
+
+    await send({
+      type: 'done',
+      data: {
+        totalActions,
+        totalAgents,
+        agentHadContent,
+        teachingAgentFailedOrEmpty,
+        cueUserReceived: userCued,
+        sessionClosed,
+        endReason,
+        directorCompaction: compactionRuntime.getTrace(),
+        directorToolTrace,
+        directorState: {
+          turnCount: getAgentTurnCount(),
+          agentResponses: [...(opts.body.directorState?.agentResponses ?? []), ...piAgentResponses],
+          // Return only this turn's whiteboard mutations. The cross-turn board
+          // state is carried by storeState's request-start snapshot, and Pi child
+          // prompts replay only the current-turn ledger (see getWhiteboardLedger
+          // above), so persisting the historical ledger just inflated session
+          // state and follow-up payloads without being read back.
+          whiteboardLedger: piWhiteboardLedger,
+        },
+      },
+    });
+  } catch (error) {
+    if (!signal.aborted) throw error;
   } finally {
+    signal.removeEventListener('abort', abortDirector);
     compactionRuntime.dispose();
   }
-
-  if (opts.signal.aborted) return;
-
-  // Pi settles provider failures in state rather than rejecting prompt(). Let
-  // the route log and stream the actual reason instead of emitting a normal done.
-  if (director.state.errorMessage) throw new Error(director.state.errorMessage);
-
-  if (!sessionClosed && !userCued && hasAgentContent()) {
-    await cueUser({ fromAgentId: piAgentResponses.at(-1)?.agentId });
-  }
-
-  await opts.send({
-    type: 'done',
-    data: {
-      totalActions,
-      totalAgents,
-      agentHadContent,
-      cueUserReceived: userCued,
-      sessionClosed,
-      endReason,
-      directorCompaction: compactionRuntime.getTrace(),
-      directorToolTrace,
-      directorState: {
-        turnCount: getAgentTurnCount(),
-        agentResponses: [...(opts.body.directorState?.agentResponses ?? []), ...piAgentResponses],
-        // Return only this turn's whiteboard mutations. The cross-turn board
-        // state is carried by storeState's request-start snapshot, and Pi child
-        // prompts replay only the current-turn ledger (see getWhiteboardLedger
-        // above), so persisting the historical ledger just inflated session
-        // state and follow-up payloads without being read back.
-        whiteboardLedger: piWhiteboardLedger,
-      },
-    },
-  });
 }

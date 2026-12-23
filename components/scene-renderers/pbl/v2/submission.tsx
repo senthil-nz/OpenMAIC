@@ -45,7 +45,6 @@ import {
   addSubmission,
   listSubmissionsForMicrotask,
 } from '@/lib/pbl/v2/operations/runtime/submission';
-import { findModelById } from '@/lib/ai/model-aliases';
 import {
   TEXT_PDF_IMAGE_ACCEPT,
   isImageFile,
@@ -62,9 +61,8 @@ import type {
 import { trimmedPBLText } from '@/lib/pbl/v2/readers';
 import type { PBLSSEEvent } from '@/lib/pbl/v2/api/sse';
 import { applyInstructorEvent } from './apply-instructor-event';
-import { PROVIDERS } from '@/lib/ai/providers';
 import { useModelSettingsView } from '@/lib/model-settings/use-model-settings';
-import { effectiveTarget } from '@/lib/model-settings/capabilities';
+import { effectiveTarget, targetSupportsVision } from '@/lib/model-settings/capabilities';
 import { normalizeProjectRuntime } from '@/lib/pbl/v2/operations/kernel/progress';
 import {
   appendRuntimeEvent,
@@ -918,16 +916,12 @@ function SubmissionModal({
 }: SubmissionModalProps) {
   const { t } = useI18n();
   // Whether the model the evaluation runs on (the workspace's classroom slot)
-  // can read images, as far as the model catalogue says. Reactive so that
-  // switching models (in Settings) updates the image-caption gating live.
-  const classroomModel = effectiveTarget(useModelSettingsView(), 'classroom');
-  const hasVision =
-    !!classroomModel?.modelId &&
-    !!findModelById(
-      classroomModel.registryId,
-      PROVIDERS[classroomModel.registryId as keyof typeof PROVIDERS]?.models,
-      classroomModel.modelId,
-    )?.capabilities?.vision;
+  // can read images, using the same model capabilities as the evaluator.
+  // Reactive so that switching models (in Settings) updates the image-caption
+  // gating live.
+  const modelSettings = useModelSettingsView();
+  const classroomModel = effectiveTarget(modelSettings, 'classroom');
+  const hasVision = targetSupportsVision(classroomModel, modelSettings);
   const [mode, setMode] = useState<'paste' | 'file'>('paste');
   const [text, setText] = useState('');
   const [filename, setFilename] = useState('');

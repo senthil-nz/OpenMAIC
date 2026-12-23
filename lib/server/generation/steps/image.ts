@@ -4,7 +4,9 @@
  * the request's deprecated provider headers) and mapping failures to its
  * responses.
  */
-import { generateImage, IMAGE_PROVIDERS } from '@/lib/media/image-providers';
+import { authorizeMediaModel } from '@/lib/server/model-config/media';
+import { IMAGE_PROVIDERS } from '@/lib/media/image-providers';
+import { generateImage } from '@/lib/server/media/image-registry';
 import type {
   ImageGenerationOptions,
   ImageGenerationResult,
@@ -13,7 +15,11 @@ import type {
 import { resolveImageModel } from '@/lib/server/provider-config';
 import type { MediaConnection } from '@/lib/server/model-config/media';
 import { withMediaProviderFetch } from '@/lib/server/media-provider-fetch';
-import { resolveImageSize } from '@/lib/server/image-sizing';
+import {
+  formatImageSizeIssues,
+  UnsupportedImageSizeError,
+  validateImageSize,
+} from '@/lib/media/image-size-rules';
 import { recordGenerationUsage } from '@/lib/server/usage-storage';
 
 import { StepRefusal, type StepContext } from './context';
@@ -29,7 +35,30 @@ export interface ImageInput {
   requestedModel?: string;
 }
 
-export type ImageRefusal = 'missing-api-key' | 'missing-model';
+export type ImageRefusal =
+  | 'missing-api-key'
+  | 'missing-model'
+  /** A size the model does not take; the message lists what it accepts. */
+  | 'invalid-options';
+
+/**
+ * The options to hand the provider: sized for the model. A size the model does
+ * not take refuses the step before any provider call.
+ */
+function sizeForModel(
+  providerId: ImageProviderId,
+  model: string | undefined,
+  options: ImageGenerationOptions,
+  ctx: StepContext,
+): ImageGenerationOptions {
+  try {
+    return validateImageSize(providerId, model, options).options;
+  } catch (error) {
+    if (!(error instanceof UnsupportedImageSizeError)) throw error;
+    ctx.log.warn(error.message);
+    throw new StepRefusal<ImageRefusal>('invalid-options', formatImageSizeIssues(error.issues));
+  }
+}
 
 export async function generateImageStep(
   input: ImageInput,
@@ -64,7 +93,8 @@ export async function generateImageStep(
     );
   }
 
-  const sizedOptions = resolveImageSize(input.options, { providerId, modelId: model });
+  authorizeMediaModel(connection, 'image', model);
+  const sizedOptions = sizeForModel(providerId, model, input.options, ctx);
 
   ctx.log.info(
     `Generating image: provider=${providerId}, model=${model || 'default'}, ` +

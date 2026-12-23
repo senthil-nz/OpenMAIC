@@ -2,9 +2,11 @@
  * Prompt loader for packaged Markdown templates and snippets.
  */
 
+import { interactiveLibraryPrompt, interactiveLibraryUrl } from '../interactive-libraries.js';
 import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { formatOutlineAspectRatios } from '../outline-types.js';
 import type { LoadedPrompt, PromptId, PromptVariableDefaults, SnippetId } from './types.js';
 
 // `src/prompts` and `dist/prompts` have the same depth below the package root.
@@ -13,6 +15,9 @@ import type { LoadedPrompt, PromptId, PromptVariableDefaults, SnippetId } from '
 const DEFAULT_PROMPTS_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 
 const PROMPT_VARIABLE_DEFAULTS = {
+  'requirements-to-outlines': {
+    videoAspectRatios: formatOutlineAspectRatios(),
+  },
   'pbl-actions': {
     projectSummary:
       '(No generated milestones are available; introduce the project topic without inventing any.)',
@@ -31,7 +36,9 @@ export function loadSnippet(
   const snippetPath = join(promptsDir, 'snippets', `${snippetId}.md`);
 
   try {
-    return readFileSync(snippetPath, 'utf-8').trim();
+    return readFileSync(snippetPath, 'utf-8')
+      .trim()
+      .replace('{{interactiveLibraryAllowlist}}', interactiveLibraryPrompt());
   } catch {
     // Fail loud rather than silently shipping `{{snippet:foo}}` to the model.
     throw new Error(`Snippet not found: ${snippetId}`);
@@ -87,6 +94,10 @@ export function loadPrompt(
     if (!isMissingFileError(error)) throw error;
   }
   userPromptTemplate = processSnippets(userPromptTemplate, promptsDir);
+
+  systemPrompt = systemPrompt
+    .replaceAll('{{threeModuleUrl}}', interactiveLibraryUrl('three'))
+    .replaceAll('{{threeAddonsUrl}}', interactiveLibraryUrl('three', 'examples/jsm/'));
 
   return {
     id: promptId,

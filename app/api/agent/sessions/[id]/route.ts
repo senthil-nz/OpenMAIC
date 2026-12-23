@@ -1,3 +1,4 @@
+import { isPBLRoleSession } from '@/lib/pbl/v3/session-kind';
 /** Agent runtime control plane for reading and updating an owned session title. */
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
@@ -5,6 +6,7 @@ import { NextResponse } from 'next/server';
 import { isAgentRuntimeConfigured } from '@/lib/config/feature-flags';
 import { apiError } from '@/lib/server/api-response';
 import { getAgentSessionStore } from '@/lib/server/agent-runtime/store';
+import { sessionQueueWait } from '@/lib/server/agent-runtime/queue-signal';
 import { withRequestOwner } from '@/lib/server/identity/with-owner';
 import { normalizeSessionTitleOverride } from '@/lib/workbench/session-title';
 
@@ -17,12 +19,18 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
 
   return withRequestOwner(req, async ({ ownerId }, responseHeaders) => {
     const { id } = await params;
+    if (isPBLRoleSession(id))
+      return new Response('Not found', { status: 404, headers: responseHeaders });
     const store = await getAgentSessionStore();
     const meta = await store.getSession(id);
     if (!meta || meta.ownerId !== ownerId) {
       return new Response('Not found', { status: 404, headers: responseHeaders });
     }
-    return NextResponse.json(meta, { headers: responseHeaders });
+    // The queue-wait word rides on the session resource: a preview waiting on
+    // this session re-reads the cluster's capacity with the status it already
+    // polls, with no separate probe endpoint to hit (see sessionQueueWait).
+    const queueWait = await sessionQueueWait(store);
+    return NextResponse.json({ ...meta, queueWait }, { headers: responseHeaders });
   });
 }
 
@@ -33,6 +41,8 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
 
   return withRequestOwner(req, async ({ ownerId }, responseHeaders) => {
     const { id } = await params;
+    if (isPBLRoleSession(id))
+      return new Response('Not found', { status: 404, headers: responseHeaders });
     const store = await getAgentSessionStore();
 
     let body: { title?: unknown } | null;

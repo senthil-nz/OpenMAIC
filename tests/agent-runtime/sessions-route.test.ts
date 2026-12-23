@@ -4,6 +4,7 @@ import { NextRequest } from 'next/server';
 const mocks = vi.hoisted(() => ({
   runtimeEnabled: true,
   createSession: vi.fn(),
+  clusterCapacity: vi.fn(),
   readRetirement: vi.fn(async (_ownerId: string): Promise<string | null> => null),
   postUserMessage: vi.fn(),
   softDeleteSession: vi.fn(),
@@ -37,6 +38,7 @@ vi.mock('@/lib/server/agent-runtime/skills', () => ({
 vi.mock('@/lib/server/agent-runtime/store', () => ({
   getAgentSessionStore: async () => ({
     createSession: mocks.createSession,
+    clusterCapacity: mocks.clusterCapacity,
     postUserMessage: mocks.postUserMessage,
     softDeleteSession: mocks.softDeleteSession,
     listSessionsByOwner: mocks.listSessionsByOwner,
@@ -90,12 +92,30 @@ beforeEach(() => {
     status: 'queued',
   });
   mocks.listSessionsByOwner.mockResolvedValue([]);
+  mocks.clusterCapacity.mockResolvedValue({
+    totalSlots: 2,
+    busySlots: 0,
+    freeSlots: 2,
+    liveWorkers: 1,
+  });
   mocks.postUserMessage.mockResolvedValue({ seq: 1, delivery: 'queued', requeued: true });
   mocks.softDeleteSession.mockResolvedValue(true);
   mocks.bindOwnerMaterialsToSession.mockResolvedValue([]);
 });
 
 describe('agent session collection route', () => {
+  it('returns 503 and Retry-After when opening material binding loses an identity lock race', async () => {
+    const { OwnerBusyError } = await import('@/lib/persistence/owner-merges');
+    mocks.bindOwnerMaterialsToSession.mockRejectedValueOnce(new OwnerBusyError());
+    const response = await post({ prompt: 'Read this', materialIds: ['material-1'] });
+
+    expect(mocks.softDeleteSession).toHaveBeenCalledWith('session-1', 'anon:test');
+    expect(mocks.postUserMessage).not.toHaveBeenCalled();
+    expect(response.status).toBe(503);
+    expect(response.headers.get('retry-after')).toBe('2');
+    expect(response.headers.get('set-cookie')).toContain('anonymous_id=test');
+  });
+
   it('creates a queued session and propagates a newly minted owner cookie', async () => {
     const response = await post({ prompt: ' Build a course ', skill: 'custom-skill' });
 
@@ -112,6 +132,59 @@ describe('agent session collection route', () => {
       }),
     );
     expect(mocks.scheduleConversationTitle).toHaveBeenCalledWith('session-1', 'anon:test');
+  });
+
+  it('rides the queue-wait word on the creation response', async () => {
+    mocks.clusterCapacity.mockResolvedValue({
+      totalSlots: 4,
+      busySlots: 4,
+      freeSlots: 0,
+      liveWorkers: 2,
+    });
+    const response = await post({ prompt: 'Build a course' });
+    expect(response.status).toBe(202);
+    // Saturated cluster: the fresh session waits behind work it cannot see
+    // from the owner-scoped rail (#2557).
+    await expect(response.json()).resolves.toMatchObject({ id: 'session-1', queueWait: true });
+    // The cutoff is the runner lease TTL behind now: a heartbeat the runner
+    // itself would still accept speaks for capacity.
+    const cutoff = mocks.clusterCapacity.mock.calls[0]?.[0] as number;
+    expect(cutoff).toBeGreaterThan(Date.now() - 20_000);
+    expect(cutoff).toBeLessThanOrEqual(Date.now());
+  });
+
+  it('reads a capacity failure as no queue wait, never a 500', async () => {
+    mocks.clusterCapacity.mockRejectedValueOnce(new Error('capacity read failed'));
+    const response = await post({ prompt: 'Build a course' });
+    expect(response.status).toBe(202);
+    await expect(response.json()).resolves.toMatchObject({ queueWait: false });
+  });
+
+  it('carries the queue-wait word on the material-path response too', async () => {
+    mocks.clusterCapacity.mockResolvedValue({
+      totalSlots: 2,
+      busySlots: 2,
+      freeSlots: 0,
+      liveWorkers: 1,
+    });
+    const response = await post({ prompt: 'Read this', materialIds: ['material-1'] });
+    expect(response.status).toBe(202);
+    await expect(response.json()).resolves.toMatchObject({ status: 'queued', queueWait: true });
+  });
+
+  it('records a supported interface locale on the session and its opening message (#1880)', async () => {
+    await post({ prompt: 'Read this', materialIds: ['material-1'], locale: 'ja-JP' });
+    expect(mocks.createSession).toHaveBeenCalledWith(expect.objectContaining({ locale: 'ja-JP' }));
+    expect(mocks.postUserMessage).toHaveBeenCalledWith(
+      'session-1',
+      expect.objectContaining({ locale: 'ja-JP' }),
+      { expectedOwnerId: 'anon:test' },
+    );
+  });
+
+  it('ignores an unsupported interface locale on a new session', async () => {
+    await post({ prompt: 'Build a course', locale: 'not-a-locale' });
+    expect(mocks.createSession.mock.calls.at(-1)![0]).not.toHaveProperty('locale');
   });
 
   it('does not schedule an ordinary session until its create write resolves', async () => {
@@ -349,12 +422,27 @@ describe('agent session collection route', () => {
   });
 
   it('lists only sessions for the resolved owner', async () => {
-    mocks.listSessionsByOwner.mockResolvedValue([{ id: 'session-1', status: 'running' }]);
+    mocks.listSessionsByOwner.mockResolvedValue([
+      { id: 'session-1', status: 'running' },
+      { id: 'pbl-role-internal', status: 'running' },
+    ]);
     const response = await GET(new NextRequest('http://localhost/api/agent/sessions'));
 
     expect(response.status).toBe(200);
     expect(mocks.listSessionsByOwner).toHaveBeenCalledWith('anon:test');
     await expect(response.json()).resolves.toEqual([{ id: 'session-1', status: 'running' }]);
+  });
+
+  it('passes the store’s awaiting-answer verdict through to the rail', async () => {
+    mocks.listSessionsByOwner.mockResolvedValue([
+      { id: 'asked', status: 'succeeded', awaitingAnswer: true },
+      { id: 'at-rest', status: 'succeeded' },
+    ]);
+    const response = await GET(new NextRequest('http://localhost/api/agent/sessions'));
+    await expect(response.json()).resolves.toEqual([
+      { id: 'asked', status: 'succeeded', awaitingAnswer: true },
+      { id: 'at-rest', status: 'succeeded' },
+    ]);
   });
 
   it('keeps both collection methods behind the runtime gate', async () => {

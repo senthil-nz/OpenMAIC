@@ -12,18 +12,24 @@
  * start the server (see `validateModelConfiguration`, called from
  * instrumentation).
  */
+import { DEFAULT_WEB_FETCH_PROVIDER } from '@/lib/web-fetch/registry';
 import fs from 'node:fs';
 import path from 'node:path';
 import yaml from 'js-yaml';
 import { z } from 'zod';
+import { sandboxConfigurationSchema } from '@/lib/sandbox/config-schema';
 import {
   getSlot,
   isSlotId,
   slotRefusesThinkingEffort,
+  type SlotCapability,
   type SlotId,
 } from '@/lib/config/model-slots';
 import { getProviderPreset } from '@/lib/config/provider-presets';
-import { VALID_EFFORTS, VALID_LEVELS, VALID_MODES } from '@/lib/server/model-routes';
+import { deploymentAuthorizedModels } from './model-authorization';
+import { retiredPresetReason } from '@/lib/config/preset-ids';
+import { VALID_LEVELS, VALID_MODES } from '@/lib/server/model-routes';
+import { THINKING_EFFORTS } from '@/lib/types/provider';
 
 export const DEFAULT_MODEL_CONFIG_FILE = 'openmaic.yml';
 
@@ -45,7 +51,7 @@ const UNCLOSED_ENV_REF = /\$\{[^}]*$/;
 const thinkingSchema = z
   .object({
     mode: z.enum(VALID_MODES as [string, ...string[]]).optional(),
-    effort: z.enum(VALID_EFFORTS as [string, ...string[]]).optional(),
+    effort: z.enum(THINKING_EFFORTS).optional(),
     level: z.enum(VALID_LEVELS as [string, ...string[]]).optional(),
     enabled: z.boolean().optional(),
     budgetTokens: z.number().int().positive().optional(),
@@ -55,7 +61,12 @@ const thinkingSchema = z
 
 const modelRef = z
   .string()
-  .regex(MODEL_REF, 'expected "providerId:modelId" (or "providerId" for its default model)');
+  .regex(MODEL_REF, 'expected "providerId:modelId" (or "providerId" for its default model)')
+  .transform((ref) => {
+    const { providerId, modelId } = parseModelRef(ref);
+    return modelId === undefined ? providerId : `${providerId}:${modelId.trim()}`;
+  })
+  .refine((ref) => MODEL_REF.test(ref), 'model id must not be blank');
 
 const assignmentObjectSchema = z
   .object({
@@ -110,12 +121,75 @@ export const providerOptionsSchema = z.record(
 
 export type ProviderOptions = z.infer<typeof providerOptionsSchema>;
 
-export const providerSchema = z
+const SLOT_CAPABILITIES = [
+  'chat',
+  'tts',
+  'asr',
+  'image',
+  'video',
+  'webSearch',
+  'webFetch',
+  'document',
+] as const satisfies readonly SlotCapability[];
+
+const providerVoicesSchema = z
+  .array(
+    z
+      .object({
+        id: z
+          .string()
+          .trim()
+          .min(1)
+          .max(256)
+          .refine(
+            (id) => !id.includes('::'),
+            'voice id must not contain the roster binding delimiter ::',
+          ),
+        name: z.string().trim().min(1).max(256),
+        language: z.string().trim().min(1).max(64).optional(),
+        gender: z.enum(['male', 'female', 'neutral']).optional(),
+      })
+      .strict(),
+  )
+  .min(1)
+  .max(1000)
+  .refine(
+    (voices) => new Set(voices.map((voice) => voice.id)).size === voices.length,
+    'voice ids must be unique',
+  );
+
+const modelEntrySchema = z.union([
+  z.string().trim().min(1),
+  z
+    .object({
+      id: z.string().trim().min(1),
+      vision: z.boolean().optional(),
+    })
+    .strict(),
+]);
+
+const rawProviderSchema = z
   .object({
     preset: z.string().min(1),
     apiKey: z.string().min(1).optional(),
     baseUrl: z.url().optional(),
-    models: z.array(z.string().min(1)).min(1).optional(),
+    models: z.array(modelEntrySchema).min(1).optional(),
+    /**
+     * Context windows the configuration declares for chat models the built-in
+     * catalogue does not describe (or, for a preset that distrusts the
+     * catalogue, describes only by a name collision). Catalogue metadata still
+     * wins for a provider the catalogue covers. Applied by compaction and the
+     * context budget check, never sent on the wire.
+     */
+    modelContextWindows: z.record(z.string().trim().min(1), z.number().int().positive()).optional(),
+    /**
+     * Opt-in vision capability flags declared for chat models the built-in
+     * catalogue does not describe (or, for a preset that distrusts the
+     * catalogue, describes only by a name collision). Catalogue metadata still
+     * wins when the catalogue knows the model; unknown stays unsupported.
+     * Also populated from `{ id, vision }` entries in `models`.
+     */
+    modelVision: z.record(z.string().trim().min(1), z.boolean()).optional(),
     /** HTTP proxy for this provider's requests. */
     proxy: z.url().optional(),
     /** Multi-part credentials for vendors that do not use a single key. */
@@ -126,8 +200,56 @@ export const providerSchema = z
      * settings view, so never a place for a key.
      */
     options: providerOptionsSchema.optional(),
+    voices: providerVoicesSchema.optional(),
+    /**
+     * Capabilities of its preset the account behind the key does not have,
+     * as the plan's vendor reported when the key was saved (a token plan tier
+     * without video, for example). The provider does not offer them.
+     */
+    unsupportedCapabilities: z.array(z.enum(SLOT_CAPABILITIES)).min(1).optional(),
   })
   .strict();
+
+export const providerSchema = rawProviderSchema.transform((provider, ctx) => {
+  const { models: rawModels, modelVision: rawVision, ...rest } = provider;
+  let models: string[] | undefined;
+  const visionEntries: [string, boolean][] = rawVision ? Object.entries(rawVision) : [];
+  const seenVision = new Map<string, boolean>(visionEntries);
+
+  if (rawModels) {
+    models = [];
+    for (let i = 0; i < rawModels.length; i++) {
+      const entry = rawModels[i];
+      if (typeof entry === 'string') {
+        models.push(entry);
+      } else {
+        models.push(entry.id);
+        if (entry.vision !== undefined) {
+          const prev = seenVision.get(entry.id);
+          if (prev !== undefined && prev !== entry.vision) {
+            ctx.addIssue({
+              code: 'custom',
+              path: ['models', i, 'vision'],
+              message: 'conflicting vision declaration for this model',
+            });
+            return z.NEVER;
+          }
+          if (prev === undefined) {
+            seenVision.set(entry.id, entry.vision);
+            visionEntries.push([entry.id, entry.vision]);
+          }
+        }
+      }
+    }
+  }
+
+  const modelVision = visionEntries.length ? Object.fromEntries(visionEntries) : undefined;
+  return {
+    ...rest,
+    ...(models ? { models } : {}),
+    ...(modelVision ? { modelVision } : {}),
+  };
+});
 
 /** What `lock` names: the slots fixed for everyone with their subtrees, or every slot. */
 const lockSchema = z.union([z.literal('all'), z.array(z.string())], {
@@ -141,6 +263,7 @@ const fileSchema = z
       .optional(),
     /** The server's defaults: users may change them unless `lock` names them. */
     slots: z.record(z.string(), assignmentSchema).optional(),
+    sandbox: sandboxConfigurationSchema.optional(),
     lock: lockSchema.optional(),
     /** Whether users may add providers, keys and token plans of their own (default true). */
     allowUserKeys: z.boolean().optional(),
@@ -288,11 +411,68 @@ function crossCheck(
     const at = `providers.${id}.preset`;
     const preset = getProviderPreset(provider.preset);
     if (!preset) {
-      issues.push(`${at}: unknown preset ${shown(provider.preset, at)}`);
+      // A retired preset does not stop the server: the deployment layer
+      // leaves the provider unused and says so (deployment-layer.ts).
+      if (!retiredPresetReason(provider.preset)) {
+        issues.push(`${at}: unknown preset ${shown(provider.preset, at)}`);
+      }
       continue;
+    }
+    if (provider.voices && !preset.capabilities.tts) {
+      issues.push(`providers.${id}.voices: only TTS presets support a voice catalogue`);
+    }
+    if (provider.options?.defaultVoice !== undefined) {
+      if (!provider.voices) {
+        issues.push(`providers.${id}.voices: required when options.defaultVoice is configured`);
+      }
+      const voice = provider.options.defaultVoice;
+      if (typeof voice !== 'string' || !voice.trim()) {
+        issues.push(`providers.${id}.options.defaultVoice: must be a nonblank string`);
+      } else if (provider.voices && !provider.voices.some((entry) => entry.id === voice.trim())) {
+        issues.push(
+          `providers.${id}.options.defaultVoice: must name a voice in the configured voices list`,
+        );
+      }
     }
     if (preset.requiresBaseUrl && !provider.baseUrl) {
       issues.push(`providers.${id}.baseUrl: preset "${preset.id}" needs a baseUrl`);
+    }
+    const declared = provider.modelContextWindows;
+    if (declared && Object.keys(declared).length) {
+      const windowsAt = `providers.${id}.modelContextWindows`;
+      if (!preset.capabilities.chat) {
+        issues.push(`${windowsAt}: only chat providers support declared context windows`);
+      } else {
+        // A declared window applies to a model the provider serves: pinned in
+        // its model list or referenced from a chat slot. Anything else is
+        // configuration that can never take effect.
+        const served = new Set(deploymentAuthorizedModels(config, id, 'chat'));
+        for (const modelId of Object.keys(declared)) {
+          if (!served.has(modelId)) {
+            issues.push(
+              `${windowsAt}: ${shown(modelId, windowsAt)} is not a chat model this ` +
+                'provider serves; add it to models or reference it from a slot',
+            );
+          }
+        }
+      }
+    }
+    const declaredVision = provider.modelVision;
+    if (declaredVision && Object.keys(declaredVision).length) {
+      const visionAt = `providers.${id}.modelVision`;
+      if (!preset.capabilities.chat) {
+        issues.push(`${visionAt}: only chat providers support declared vision capabilities`);
+      } else {
+        const served = new Set(deploymentAuthorizedModels(config, id, 'chat'));
+        for (const modelId of Object.keys(declaredVision)) {
+          if (!served.has(modelId)) {
+            issues.push(
+              `${visionAt}: ${shown(modelId, visionAt)} is not a chat model this ` +
+                'provider serves; add it to models or reference it from a slot',
+            );
+          }
+        }
+      }
     }
   }
 
@@ -303,6 +483,12 @@ function crossCheck(
     }
     // Own keys only: `constructor` and friends are not declared providers.
     const provider = Object.hasOwn(providers, providerId) ? providers[providerId] : undefined;
+    if (
+      !provider &&
+      getSlot(slot).capability === 'webFetch' &&
+      providerId === DEFAULT_WEB_FETCH_PROVIDER.id
+    )
+      return;
     if (!provider) {
       issues.push(`${at}: provider ${shown(providerId, at)} is not declared under providers`);
       return;
@@ -313,6 +499,10 @@ function crossCheck(
       issues.push(
         `${at}: provider ${shown(providerId, at)} (preset "${preset.id}") does not offer ${capability}`,
       );
+    } else if (provider.unsupportedCapabilities?.includes(capability)) {
+      issues.push(
+        `${at}: provider ${shown(providerId, at)} does not offer ${capability} on its account's plan`,
+      );
     }
   };
 
@@ -320,6 +510,7 @@ function crossCheck(
     const written = config.slots ?? {};
     config.lock.forEach((slot, index) => {
       const at = `lock.${index}`;
+      if (slot === 'sandbox') return;
       if (!isSlotId(slot)) {
         issues.push(`${at}: unknown slot ${shown(slot, at)}`);
       } else if (!Object.hasOwn(written, slot)) {
@@ -445,12 +636,15 @@ export function loadModelConfigFile(
 ): ModelConfigFile | null {
   const explicit = env.OPENMAIC_CONFIG?.trim();
   const file = path.resolve(cwd, explicit || DEFAULT_MODEL_CONFIG_FILE);
-  if (!fs.existsSync(file)) {
+  if (!fs.existsSync(/* turbopackIgnore: true */ file)) {
     if (explicit)
       throw new ModelConfigError(file, ['OPENMAIC_CONFIG points at a file that does not exist']);
     return null;
   }
-  return parseModelConfig(fs.readFileSync(file, 'utf-8'), { file, env });
+  return parseModelConfig(fs.readFileSync(/* turbopackIgnore: true */ file, 'utf-8'), {
+    file,
+    env,
+  });
 }
 
 /** Boot check: an invalid configuration file stops the server. */

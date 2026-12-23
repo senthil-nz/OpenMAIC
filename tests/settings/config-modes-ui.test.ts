@@ -124,7 +124,11 @@ const T = (key: string, options?: Record<string, unknown>) =>
   options ? [key, ...Object.values(options)].join('|') : key;
 
 const providers = {
-  operator: { preset: 'deepseek', apiKey: 'sk-operator-secret-0001' },
+  operator: {
+    preset: 'deepseek',
+    apiKey: 'sk-operator-secret-0001',
+    models: ['deepseek-flash'],
+  },
   voice: { preset: 'minimax', apiKey: 'sk-operator-secret-0002' },
 };
 
@@ -161,6 +165,79 @@ async function openDialog(view: ModelSettingsView) {
 }
 
 describe('the settings sections', () => {
+  it.each([false, true])(
+    'manages only the declared personal account with user keys off and all slots locked=%s',
+    async (locked) => {
+      const view = viewFor({
+        allowUserKeys: false,
+        ...(locked ? { lock: 'all' as const } : {}),
+        providers: {
+          ...providers,
+          personal: { preset: 'chatgpt-plan', models: ['listed'] },
+        },
+      });
+      Object.assign(view.providers.find((provider) => provider.id === 'personal')!, {
+        accountModelsUrl: '/api/chatgpt-plan/models',
+      });
+      let state = 'disconnected';
+      let modelName = 'Listed account model';
+      const calls: string[] = [];
+      vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+        const path = String(input);
+        calls.push(`${init?.method ?? 'GET'} ${path}`);
+        if (path.endsWith('/status'))
+          return Response.json({
+            success: true,
+            status: { available: true, state, noticeAcknowledged: true },
+          });
+        if (path.startsWith('/api/chatgpt-plan/models')) {
+          if (state !== 'connected') return Response.json({ success: false }, { status: 401 });
+          if (path.endsWith('?refresh=1')) modelName = 'Updated account model';
+          return Response.json({
+            success: true,
+            models: [
+              { id: 'listed', name: modelName },
+              { id: 'other', name: 'Other account model' },
+            ],
+          });
+        }
+        if (path.endsWith('/api/model-config')) return Response.json(view);
+        return Response.json({ enabled: false, runtimeEnabled: false });
+      });
+      const nav = await openDialog(view);
+      expect(nav).toContain('token-plan');
+      expect(nav).not.toContain('model-services');
+      click(document.body.querySelector<HTMLElement>('[data-testid="settings-nav-token-plan"]')!);
+      await flush();
+      expect(document.body.textContent).toContain('settings.chatgptPlan.signIn');
+      expect(document.body.textContent).not.toContain('DeepSeek');
+      const focus = async (next: string) => {
+        state = next;
+        act(() => {
+          window.dispatchEvent(new Event('focus'));
+        });
+        await flush();
+      };
+      await focus('reauth-required');
+      expect(document.body.textContent).toContain('settings.chatgptPlan.signInAgain');
+      expect(document.body.textContent).toContain('settings.tokenPlan.disconnect');
+      await focus('connected');
+      const models = document.querySelector('details');
+      expect(models).not.toBeNull();
+      expect(models!.open).toBe(false);
+      click(models!.querySelector('summary')!);
+      expect(models!.open).toBe(true);
+      expect(models!.textContent).toContain('Listed account model');
+      click(byText('settings.chatgptPlan.refreshModels'));
+      await flush();
+      expect(calls).toContain('GET /api/chatgpt-plan/models?refresh=1');
+      expect(calls).not.toContain('PUT /api/model-config');
+      expect(document.body.textContent).toContain('Updated account model');
+      expect(document.body.textContent).not.toContain('Other account model');
+      expect(document.body.textContent).not.toContain('settings.addNewModel');
+    },
+  );
+
   it('lists Token Plan, Model Services and Course Model when users may set things up', async () => {
     const nav = await openDialog(
       viewFor({ providers, slots: { llm: 'operator:deepseek-v4-pro' } }),
@@ -236,11 +313,13 @@ describe('the settings sections', () => {
           video: null,
           webSearch: null,
         },
-        lock: ['llm', 'tts', 'image', 'video', 'webSearch'],
+        lock: ['llm', 'tts', 'asr', 'image', 'video', 'webSearch', 'webFetch', 'document'],
       }),
     );
     expect(nav).not.toContain('token-plan');
-    expect(nav).toContain('model-services');
+    // Every slot a plan can fill (DeepSeek's covers speech recognition and
+    // document parsing too) is locked, so no service is left to set either.
+    expect(nav).not.toContain('model-services');
   });
 
   it('shows Model Services tabs only for capabilities that still have a slot to set', async () => {
@@ -282,7 +361,7 @@ describe('labels without user keys or with everything locked', () => {
       mineru: { preset: 'mineru', baseUrl: 'https://mineru.example' },
       bocha: { preset: 'bocha', apiKey: 'sk-operator-secret-0003' },
     },
-    slots: { llm: 'deepseek:deepseek-v4-flash', document: 'mineru', webSearch: 'bocha' },
+    slots: { llm: 'deepseek:deepseek-flash', document: 'mineru', webSearch: 'bocha' },
   } satisfies ModelConfigLayer['config'];
 
   it('names deployment providers on the map and in the pickers under allowUserKeys: false', () => {
@@ -344,7 +423,7 @@ describe('the course model map', () => {
     const view = viewFor(
       { providers, slots: { 'course.outline': 'operator:deepseek-v4-pro' } },
       {
-        config: { slots: { 'course.outline': 'operator:deepseek-v4-flash' } },
+        config: { slots: { 'course.outline': 'operator:deepseek-flash' } },
         revision: 1,
         unreadableSecrets: [],
       },
@@ -363,7 +442,7 @@ describe('the course model map', () => {
     const view = viewFor(
       { providers, slots: { 'course.outline': 'operator:deepseek-v4-pro' } },
       {
-        config: { slots: { llm: 'operator:deepseek-v4-flash' } },
+        config: { slots: { llm: 'operator:deepseek-flash' } },
         revision: 1,
         unreadableSecrets: [],
       },
@@ -409,6 +488,7 @@ describe('the course material extractor picker', () => {
   const openMaterials = async () => {
     mount(
       createElement(GenerationToolbar, {
+        maxDocumentBytes: 50 * 1024 * 1024,
         courseMaterials: [],
         onCourseMaterialsAdd: () => {},
         onCourseMaterialRemove: () => {},
@@ -449,12 +529,53 @@ describe('the course material extractor picker', () => {
 describe('the home toolbar model picker', () => {
   const toolbar = () =>
     createElement(GenerationToolbar, {
+      maxDocumentBytes: 50 * 1024 * 1024,
       courseMaterials: [],
       onCourseMaterialsAdd: () => {},
       onCourseMaterialRemove: () => {},
       onPdfError: () => {},
       onSettingsOpen: () => {},
     });
+
+  it('opens Token Plan from the home toolbar and the agent slot when only the personal account can be managed', async () => {
+    const view = viewFor({
+      allowUserKeys: false,
+      providers: { personal: { preset: 'chatgpt-plan', models: ['solar'] } },
+    });
+    view.providers[0].accountModelsUrl = '/api/chatgpt-plan/models';
+    vi.stubGlobal('fetch', async () =>
+      Response.json({ success: true, status: { available: true, state: 'disconnected' } }),
+    );
+    modelSettingsClient.adopt(view);
+    const open = vi.fn();
+    mount(
+      createElement(GenerationToolbar, {
+        maxDocumentBytes: 50 * 1024 * 1024,
+        courseMaterials: [],
+        onCourseMaterialsAdd: () => {},
+        onCourseMaterialRemove: () => {},
+        onPdfError: () => {},
+        onSettingsOpen: open,
+      }),
+    );
+    await flush();
+    click(byText('toolbar.configureProvider'));
+    expect(open).toHaveBeenLastCalledWith('token-plan');
+    open.mockClear();
+    mount(
+      createElement(SlotPicker, {
+        view,
+        slot: view.slots.find(({ slot }) => slot === 'agent')!,
+        apply: recordingApply(view).apply,
+        t: T,
+        onDone: () => {},
+        onManageProviders: open,
+      }),
+    );
+    await flush();
+    click(byText('settings.tokenPlan.nav'));
+    expect(open).toHaveBeenCalledWith('token-plan');
+  });
 
   it('offers the choice while llm can be set', () => {
     modelSettingsClient.adopt(viewFor({ providers, slots: { llm: 'operator:deepseek-v4-pro' } }));
@@ -468,9 +589,9 @@ describe('the home toolbar model picker', () => {
       providers,
       slots: {
         llm: 'operator:deepseek-v4-pro',
-        'course.outline': 'operator:deepseek-v4-flash',
-        'course.content': 'operator:deepseek-v4-flash',
-        'course.actions': 'operator:deepseek-v4-flash',
+        'course.outline': 'operator:deepseek-flash',
+        'course.content': 'operator:deepseek-flash',
+        'course.actions': 'operator:deepseek-flash',
       },
     } satisfies ModelConfigLayer['config'];
     const view = viewFor(config);
@@ -481,13 +602,13 @@ describe('the home toolbar model picker', () => {
     // Choosing a default model moves every stage onto it.
     const chosen = await applyModelSettingsChange(null, {
       kind: 'slots',
-      set: { llm: 'operator:deepseek-v4-flash' },
+      set: { llm: 'operator:deepseek-flash' },
     });
     const after = viewFor(config, { config: chosen, revision: 1, unreadableSecrets: [] });
     for (const stage of ['course.outline', 'course.content.slide', 'course.actions']) {
       expect(after.slots.find((slot) => slot.slot === stage)).toMatchObject({
         source: { kind: 'inherited', from: 'llm' },
-        effective: { source: 'workspace', modelId: 'deepseek-v4-flash' },
+        effective: { source: 'workspace', modelId: 'deepseek-flash' },
       });
     }
   });
@@ -499,15 +620,15 @@ describe('the home toolbar model picker', () => {
           providers,
           slots: {
             llm: 'operator:deepseek-v4-pro',
-            'course.content': 'operator:deepseek-v4-flash',
+            'course.content': 'operator:deepseek-flash',
           },
           lock: ['course.content'],
         },
         {
           config: {
             slots: {
-              'course.outline': 'operator:deepseek-v4-flash',
-              'course.actions': 'operator:deepseek-v4-flash',
+              'course.outline': 'operator:deepseek-flash',
+              'course.actions': 'operator:deepseek-flash',
             },
           },
           revision: 1,

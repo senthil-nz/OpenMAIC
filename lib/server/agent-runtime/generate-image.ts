@@ -2,9 +2,10 @@ import type { AgentTool } from '@earendil-works/pi-agent-core';
 import type { AssetStore } from '@openmaic/storage';
 import { Type, type Static } from 'typebox';
 
-import { generateImage, IMAGE_PROVIDERS } from '@/lib/media/image-providers';
+import { IMAGE_PROVIDERS } from '@/lib/media/image-providers';
+import { generateImage } from '@/lib/server/media/image-registry';
 import { managedMediaProviderFetch, mediaProviderFetch } from '@/lib/server/media-provider-fetch';
-import { serverMediaConnection } from '@/lib/server/model-config/media';
+import { serverMediaConnection, type MediaConnection } from '@/lib/server/model-config/media';
 import type {
   ImageGenerationConfig,
   ImageGenerationOptions,
@@ -13,7 +14,11 @@ import type {
 } from '@/lib/media/types';
 import { enabledProviderIds, isServerProviderDisabled } from '@/lib/server/provider-config';
 import { createLogger } from '@/lib/logger';
-import { resolveImageSize } from '@/lib/server/image-sizing';
+import {
+  formatImageSizeIssues,
+  UnsupportedImageSizeError,
+  validateImageSize,
+} from '@/lib/media/image-size-rules';
 import { recordGenerationUsage } from '@/lib/server/usage-storage';
 import { fetchProviderResultUrl } from '@/lib/server/provider-result-fetch';
 import {
@@ -74,6 +79,7 @@ export interface GenerateImageToolDeps extends Pick<
   CourseToolDeps,
   'sessionId' | 'abortSignal' | 'ownerId'
 > {
+  imageConnection?: MediaConnection | 'off' | null;
   /** The providers to pick from; by default, the one the image slot resolves to. */
   getConfiguredProviders?: () => ImageProviderListing | Promise<ImageProviderListing>;
   resolveProviderConfig?: (
@@ -206,16 +212,86 @@ function slotImageProvider(ownerId: string | undefined) {
   };
 }
 
-export function buildGenerateImageTool(
-  deps: GenerateImageToolDeps,
-): AgentTool<typeof GenerateImageParams, unknown> {
-  const providerSource = () => {
-    const slot = slotImageProvider(deps.ownerId);
-    return {
-      configuredProviders: deps.getConfiguredProviders ?? slot.listing,
-      resolveProviderConfig: deps.resolveProviderConfig ?? slot.config,
-    };
+function slotImageListing(
+  connection: ReturnType<typeof serverMediaConnection> extends Promise<infer T> ? T : never,
+): ImageProviderListing {
+  return connection && connection !== 'off' ? { [connection.providerId]: {} } : {};
+}
+
+function slotImageConfig(
+  connection: ReturnType<typeof serverMediaConnection> extends Promise<infer T> ? T : never,
+  providerId: ImageProviderId,
+): ImageGenerationConfig {
+  if (!connection || connection === 'off' || connection.providerId !== providerId) {
+    throw new Error('the image slot no longer resolves to this provider');
+  }
+  return {
+    providerId,
+    apiKey: connection.apiKey ?? '',
+    ...(connection.baseUrl ? { baseUrl: connection.baseUrl } : {}),
+    model: connection.modelId ?? IMAGE_PROVIDERS[providerId]?.models?.[0]?.id,
+    fetchImpl: connection.managed ? managedMediaProviderFetch : mediaProviderFetch,
   };
+}
+
+function imageProviderSource(deps: Partial<GenerateImageToolDeps>) {
+  const connection = deps.imageConnection;
+  if (connection !== undefined) {
+    return {
+      configuredProviders: deps.getConfiguredProviders ?? (() => slotImageListing(connection)),
+      resolveProviderConfig:
+        deps.resolveProviderConfig ??
+        ((providerId: ImageProviderId) => slotImageConfig(connection, providerId)),
+    };
+  }
+  const slot = slotImageProvider(deps.ownerId);
+  return {
+    configuredProviders: deps.getConfiguredProviders ?? slot.listing,
+    resolveProviderConfig: deps.resolveProviderConfig ?? slot.config,
+  };
+}
+
+export function hasConfiguredImageGeneration(
+  depsOrConnection?: Partial<GenerateImageToolDeps> | MediaConnection | 'off' | null,
+): boolean {
+  if (!depsOrConnection) return false;
+  const isConnection =
+    depsOrConnection === 'off' ||
+    ('providerId' in (depsOrConnection as object) &&
+      typeof (depsOrConnection as { providerId?: unknown }).providerId === 'string');
+  const deps: Partial<GenerateImageToolDeps> = isConnection
+    ? { imageConnection: depsOrConnection as MediaConnection | 'off' | null }
+    : (depsOrConnection as Partial<GenerateImageToolDeps>);
+
+  const { configuredProviders, resolveProviderConfig } = imageProviderSource(deps);
+  const providers = configuredProviders();
+  if (providers instanceof Promise) return false;
+  const providerId = selectProvider(providers);
+  if (!providerId) return false;
+  if (isServerProviderDisabled('image', providerId)) return false;
+  const provider = IMAGE_PROVIDERS[providerId];
+  if (!provider) return false;
+  const config = resolveProviderConfig(providerId);
+  if (config instanceof Promise) return false;
+  return !provider.requiresApiKey || !!config.apiKey;
+}
+
+export function generateImagePromptBlock(): string {
+  return [
+    'When the page needs a new visual rather than an existing URL, call `generate_image` first, then apply its returned `src` with `patch_stage` set or add an image element; generate_image never edits the page.',
+    "When a NEW page needs visuals, obtain that page's real srcs right before generating it, by reusing material or calling generate_image, then put each image on the page as you build it, as the Writing pages section describes, so the layout is made around it; media generation tools never edit the page.",
+    'Generate images one page at a time, just before the page that uses them, never as a batch for the whole course before its first page exists.',
+  ].join('\n');
+}
+
+export function buildGenerateImageTool(deps: GenerateImageToolDeps): AgentTool<
+  typeof GenerateImageParams,
+  unknown
+> & {
+  capability: 'image';
+  promptBlock: string;
+} {
+  const providerSource = () => imageProviderSource(deps);
   const callProvider = deps.generateConfiguredImage ?? generateImage;
   const persist = deps.persistGeneratedImage ?? defaultPersistGeneratedImage;
 
@@ -225,6 +301,8 @@ export function buildGenerateImageTool(
     description:
       'Create a new image from a prompt, store it with the explicitly targeted course media, and return its src plus dimensions. The src is a stored-asset id, not a URL; use it verbatim in a later patch_stage set of an existing media element, or add an image element with patch_stage. The image is only kept once a page references it. This tool never edits a page itself.',
     parameters: GenerateImageParams,
+    capability: 'image',
+    promptBlock: generateImagePromptBlock(),
     async execute(toolCallId, params: Static<typeof GenerateImageParams>, signal) {
       const callerSignal = signal ?? deps.abortSignal;
       throwIfAborted(callerSignal);
@@ -306,12 +384,24 @@ export function buildGenerateImageTool(
         );
       }
 
-      const options = resolveImageSize({
-        prompt: params.styleHint
-          ? `${prompt}\nStyle direction: ${params.styleHint.trim()}`
-          : prompt,
-        aspectRatio: params.aspectRatio ?? '16:9',
-      });
+      let options: ImageGenerationOptions;
+      try {
+        options = validateImageSize(providerId, model, {
+          prompt: params.styleHint
+            ? `${prompt}\nStyle direction: ${params.styleHint.trim()}`
+            : prompt,
+          aspectRatio: params.aspectRatio ?? '16:9',
+        }).options;
+      } catch (error) {
+        if (!(error instanceof UnsupportedImageSizeError)) throw error;
+        // The provider and model stay in the server log; the agent gets the
+        // size and what the model accepts, and can call again with valid ones.
+        log.warn(`[${toolCallId}] Image generation rejected: ${error.message}`);
+        return errorResult(formatImageSizeIssues(error.issues), {
+          stageId,
+          reason: MEDIA_TOOL_ERROR_REASONS.invalidOptions,
+        });
+      }
       const ioSignal = combineSignals(callerSignal, deps.timeoutMs ?? GENERATE_IMAGE_TIMEOUT_MS);
 
       try {

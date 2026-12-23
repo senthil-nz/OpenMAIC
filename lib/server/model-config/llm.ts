@@ -17,8 +17,10 @@ import type { ResolvedModel } from '@/lib/server/resolve-model';
 import { validateClientBaseUrl } from '@/lib/server/ssrf-guard';
 import type { ProviderId, ThinkingConfig } from '@/lib/types/provider';
 
-import type { ResolvedModelTarget, SlotResolution } from './resolve-slot';
-import { lookupStage, requestMayChoose, SlotDisabledError, SlotUnassignedError } from './runtime';
+import { isPiGeminiCompatibleRoute, PiGeminiNativeRequiredError } from './pi-gemini-route';
+import { serverAdapterModel, serverLanguageModelAdapter } from './server-adapters';
+import { checkRequirement, type ResolvedModelTarget, type SlotResolution } from './resolve-slot';
+import { lookupStage, SlotDisabledError, SlotUnassignedError } from './runtime';
 
 export type AssignedSlot = Extract<SlotResolution, { status: 'assigned' }>;
 
@@ -62,6 +64,15 @@ export async function languageModelFor(
       'MODEL_CONFIG_INVALID',
       `The ${target.presetId} preset has no chat adapter`,
     );
+  }
+  const adapter = serverLanguageModelAdapter(registryId);
+  if (adapter) {
+    return serverAdapterModel(adapter, {
+      registryId,
+      modelId,
+      thinkingConfig,
+      contextWindow: target.declaredContextWindow,
+    });
   }
   const userEndpoint = target.providerSource === 'workspace';
   if (userEndpoint) {
@@ -108,9 +119,33 @@ export async function languageModelFor(
     proxy: target.proxy,
     fetchImpl: userEndpoint ? clientBaseUrlLlmFetch : fetchWithRedirectValidation,
   });
+  // Per-model overrides declared for models the catalogue may not describe.
+  // The catalogue still wins where it has a value; declarations fill gaps when
+  // the row exists without the field, and win outright on a preset that
+  // distrusts the catalogue.
+  const declaredWindow = target.declaredContextWindow;
+  const declaredVision = target.declaredVision;
+  let resolvedInfo = modelInfo;
+  if (declaredWindow !== undefined) {
+    if (resolvedInfo === null) {
+      resolvedInfo = { id: modelId, name: modelId, contextWindow: declaredWindow };
+    } else if (target.catalogue === false || resolvedInfo.contextWindow === undefined) {
+      resolvedInfo = { ...resolvedInfo, contextWindow: declaredWindow };
+    }
+  }
+  if (declaredVision !== undefined) {
+    if (resolvedInfo === null) {
+      resolvedInfo = { id: modelId, name: modelId, capabilities: { vision: declaredVision } };
+    } else if (target.catalogue === false || resolvedInfo.capabilities?.vision === undefined) {
+      resolvedInfo = {
+        ...resolvedInfo,
+        capabilities: { ...resolvedInfo.capabilities, vision: declaredVision },
+      };
+    }
+  }
   return {
     model,
-    modelInfo,
+    modelInfo: resolvedInfo,
     modelString: `${registryId}:${modelId}`,
     providerId: registryId,
     modelId,
@@ -135,19 +170,51 @@ export class SlotRequirementError extends Error {
   }
 }
 
-export async function slotLanguageModel(resolution: AssignedSlot): Promise<SlotResolvedModel> {
+export async function slotLanguageModel(
+  resolution: AssignedSlot,
+  requireToolCalling = false,
+): Promise<SlotResolvedModel> {
   // Only a requirement the catalogue says is unmet refuses; unknown models pass.
-  const unmet = resolution.requirements.find((check) => check.status === 'unmet');
+  const requirements = requireToolCalling
+    ? [
+        ...resolution.requirements,
+        checkRequirement('toolCalling', resolution.capability, resolution),
+      ]
+    : resolution.requirements;
+  const unmet = requirements.find((check) => check.status === 'unmet');
   if (unmet) throw new SlotRequirementError(resolution.slot, unmet.requirement);
+  // Pi also excludes this known incompatible transport route; unknown capabilities still pass.
+  const incompatibleRoute = (target: ResolvedModelTarget) => {
+    const registry = getProvider(target.registryId as ProviderId);
+    return isPiGeminiCompatibleRoute(
+      registry?.type,
+      target.baseUrl || registry?.defaultBaseUrl || undefined,
+    );
+  };
+  if (requireToolCalling && incompatibleRoute(resolution)) {
+    throw new PiGeminiNativeRequiredError();
+  }
   const resolved = await languageModelFor(resolution, resolution.thinking);
+  // A subscription authorizes calls on the connected account. Automatically
+  // switching to another provider would change who pays for the request.
+  if (serverLanguageModelAdapter(resolution.registryId)) return { ...resolved, resolution };
   // Retries go to the slot's fallback and nowhere else: none attached means none.
   const { fallback } = resolution;
-  const fallbackUnmet = resolution.fallbackRequirements?.some((check) => check.status === 'unmet');
+  const fallbackUnmet =
+    resolution.fallbackRequirements?.some((check) => check.status === 'unmet') ||
+    (requireToolCalling &&
+      fallback &&
+      checkRequirement('toolCalling', resolution.capability, fallback).status === 'unmet');
   attachModelFallback(resolved.model, async () => {
     // A retry on a model that cannot do what the slot needs would only fail again.
-    if (!fallback || fallbackUnmet) return null;
+    if (!fallback || fallbackUnmet || (requireToolCalling && incompatibleRoute(fallback)))
+      return null;
     const built = await languageModelFor(fallback, resolution.thinking);
-    return { model: built.model, modelString: built.modelString };
+    return {
+      model: built.model,
+      modelString: built.modelString,
+      outputWindow: fallback.catalogue === false ? undefined : built.modelInfo?.outputWindow,
+    };
   });
   return { ...resolved, resolution };
 }
@@ -155,30 +222,18 @@ export async function slotLanguageModel(resolution: AssignedSlot): Promise<SlotR
 export interface StageModelOptions {
   stage: LlmStage;
   workspaceId: string | null;
-  /**
-   * What the request still names the old way (x-model and friends), or
-   * undefined when it names nothing. Consulted only where requestMayChoose
-   * says so.
-   */
-  legacyRequest?: () => Promise<ResolvedModel | undefined>;
+  /** Pi's tool requirement does not apply to other consumers of the classroom slot. */
+  requireToolCalling?: boolean;
 }
 
-/**
- * The model for a stage: the configured slot, except where the model the
- * request names (deprecated) may answer instead (see requestMayChoose).
- * Fails loudly when the slot is turned off or nothing resolves.
- */
+/** Resolve the configured stage slot, or fail when it is off or unassigned. */
 export async function resolveStageModel({
   stage,
   workspaceId,
-  legacyRequest,
+  requireToolCalling = false,
 }: StageModelOptions): Promise<ResolvedModel> {
   const resolution = await lookupStage(stage, workspaceId);
-  if (requestMayChoose(resolution)) {
-    const requested = await legacyRequest?.();
-    if (requested) return requested;
-  }
-  if (resolution.status === 'assigned') return slotLanguageModel(resolution);
+  if (resolution.status === 'assigned') return slotLanguageModel(resolution, requireToolCalling);
   if (resolution.status === 'disabled') throw new SlotDisabledError(resolution.slot);
   throw new SlotUnassignedError(resolution.slot);
 }

@@ -112,8 +112,10 @@ function buildDockerImage(out, image) {
 
 function buildFolder(out) {
   const env = { OPENMAIC_DIST_DIR: FOLDER_DIST_DIR, NODE_ENV: 'production' };
-  // The steps of `pnpm build`, into a build directory of their own.
-  runNode('scripts/assert-vendor-maic-importer.mjs');
+  // The steps of `pnpm build`, into a build directory of their own. Keep this
+  // list in step with the `build` script in package.json.
+  runNode('scripts/sync-interactive-assets.mjs');
+  runNode('scripts/prepare-code-editor.mjs');
   runNode('scripts/build-standalone-player.mjs');
   runNode('node_modules/next/dist/bin/next', ['build'], env);
 
